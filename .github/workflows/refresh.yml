@@ -77,12 +77,50 @@ jobs:
         run: python3 scripts/build_worker.py
 
       - name: Deploy Worker to Cloudflare
+        id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
             echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not configured; skipping Cloudflare deploy."
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           python3 scripts/deploy_cloudflare.py --env-file /dev/null --no-domains
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test live deployment
+        if: steps.deploy.outputs.deployed == 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          want = json.loads(Path("site/snapshot.json").read_text())["fetched_at"]
+          health = None
+          for _attempt in range(12):
+              with urllib.request.urlopen("https://paretofront.net/api/v1/health", timeout=15) as response:
+                  health = json.load(response)
+              if health.get("fetched_at") == want:
+                  print(f"live health matches snapshot {want}")
+                  break
+              time.sleep(5)
+          else:
+              raise SystemExit(f"live health {health} does not match snapshot {want}")
+
+          request = urllib.request.Request(
+              "https://paretofront.net/api/v1/rank",
+              data=json.dumps({"horizon": "week"}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=15) as response:
+              ranked = json.load(response)
+          models = ranked.get("models") or []
+          frontier = ranked.get("frontier") or []
+          print(f"live rank: {len(models)} models, {len(frontier)} on frontier")
+          assert models and frontier, "live rank response is missing models or frontier"
+          PY
