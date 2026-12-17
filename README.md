@@ -5,7 +5,7 @@ already pay for, and a time horizon, rank models by **effective cost per
 task** against **Artificial Analysis Intelligence Index**, and show the
 combined Pareto frontier.
 
-Live: <https://paretofront.net>
+Live: <https://paretofront.net> · Math and uncertainty model: <https://paretofront.net/math.html>
 
 ParetoFront does not sell inference. It answers: *for the subscription bundle
 I already have, which models give the most intelligence per effective dollar
@@ -23,7 +23,13 @@ over the next 5 hours / week / month / quarter / year?*
    cheaper model has >= its intelligence. The summary also reports the
    cheapest frontier model, a sweet-spot pick, and the highest-intelligence
    (quality) pick.
-4. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
+4. `ParetoCore.rankModels` also runs a seeded Monte Carlo sensitivity analysis
+   over normal AA-index noise and log-normal effective-cost noise (including
+   the unpublished OpenAI allowance for `assumed_1:1` plans), returning
+   `frontier_probability` per model and a pointwise quantile band over the
+   frontier envelope. The [math page](https://paretofront.net/math.html)
+   documents the formulas and limits; see [Uncertainty](#uncertainty).
+5. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
    pass `usage_state.used_allowance_usd` (allowance already spent, per
    `model_id`) and `planned_tasks` (`model_id`, `count`, optional `label`).
    It returns remaining allowance per model, `remaining_cost_per_task`,
@@ -78,6 +84,33 @@ Caveats:
   supply `weekly_allowance_usd`. Treat Codex-vs-Go gaps under that
   assumption as indicative only.
 - The frontier is only as good as the snapshot (next section).
+
+## Uncertainty
+
+`rankModels` accepts an optional `uncertainty` object; defaults are:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `sigma_intelligence` | `1.5` | Normal noise on each model's AA Intelligence Index (points) |
+| `sigma_log_cost` | `0.30` | Log-normal noise on effective cost |
+| `sigma_log_assumed_allowance` | `0.50` | Extra log-normal noise for `assumed_1:1` OpenAI plans only |
+| `draws` | `2000` | Monte Carlo draws (integer 200–5000) |
+| `band` | `0.90` | Central quantile band width |
+| `seed` | `20261217` | Deterministic PRNG seed |
+
+Each draw samples `I_m ~ Normal(I_m, sigma_intelligence^2)` and
+`C_m ~ LogNormal(ln c_m, sigma_eff^2)`, marks the nondominated set, and
+accumulates `probabilities[model_id]` (`frontier_probability` on each row).
+The band sweeps 121 log-spaced cost budgets from `min c * exp(-2 sigma_eff)`
+to `max c * exp(+2 sigma_eff)`: at each budget `x`, the envelope is
+`Y_s(x) = max { I_m^s : C_m^s <= x }`, and the low/median/high curves are the
+pointwise empirical quantiles across draws (grid points with no affordable
+model are trimmed). Results appear as `uncertainty.band.{cost,low,median,high}`
+and per-row `frontier_probability`. These are **modeled sensitivity bands, not
+Artificial Analysis confidence intervals**; the deterministic ranking and
+summary picks do not depend on the draw. See the
+[math page](https://paretofront.net/math.html) for the full derivation and
+limitations.
 
 ## Snapshot provenance
 
@@ -140,6 +173,7 @@ Base URL: `https://paretofront.net`
 | `GET /api/v1/snapshot` | The static snapshot JSON |
 | `POST /api/v1/rank` | Rank models for a subscription bundle + horizon |
 | `POST /api/v1/plan` | Rank remaining allowance after usage/planned tasks |
+| `GET /math.html` | Math and uncertainty documentation page |
 | `POST /mcp` | Remote MCP server (tools below) |
 
 The Worker also serves the static site.
@@ -160,9 +194,11 @@ curl -s https://paretofront.net/api/v1/rank \
 
 Response: `horizon`, `subscriptions`, `models` (sorted by effective
 `cost`, each with `intelligence`, `aa_list_cost_per_task`, `allowance_usd`,
-`binding_cap`, `on_frontier`), `frontier`, and `summary`
+`binding_cap`, `on_frontier`, `frontier_probability`), `frontier`,
+`uncertainty` (`assumptions`, `probabilities`, `band`), and `summary`
 (`total_monthly_usd`, `total_horizon_fee_usd`, `cheapest`, `sweet_spot`,
-`quality_pick`).
+`quality_pick`). Pass an optional `uncertainty` object in the request body to
+override the defaults in [Uncertainty](#uncertainty).
 
 ### Plan over time
 
@@ -208,7 +244,7 @@ Remote MCP endpoint: `https://paretofront.net/mcp`
 | Tool | Arguments | Mirrors |
 | --- | --- | --- |
 | `subscription_catalog` | — | `GET /api/v1/catalog` |
-| `rank_models` | `subscriptions`, `horizon` | `POST /api/v1/rank` |
+| `rank_models` | `subscriptions`, `horizon`, optional `uncertainty` | `POST /api/v1/rank` |
 | `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
 
 Example MCP client config:
@@ -292,8 +328,9 @@ snapshot and warns that deployment was skipped.
 ```
 site/
   snapshot.json   generated model snapshot (schema v1)
-  core.js         ParetoCore: rankModels / planUsage / subscriptionCatalog
+  core.js         ParetoCore: rankModels / planUsage / subscriptionCatalog (+ uncertainty)
   index.html      static site (served by the Worker)
+  math.html       math and uncertainty model documentation page
   styles.css
   app.js
 scripts/

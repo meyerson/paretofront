@@ -19,6 +19,7 @@
     <nav class="header-nav" aria-label="Page sections">
       <a href="#chart">Chart</a>
       <a href="#api">API &amp; MCP</a>
+      <a href="./math.html">Math</a>
     </nav>
   </div>
 </header>
@@ -88,14 +89,48 @@
 
     <section class="card chart-card" id="chartSection" hidden aria-labelledby="chart-heading">
       <h2 id="chart-heading">Effective cost vs. intelligence</h2>
-      <p class="muted small">Each point is one model, priced by spreading its subscription fee over the allowance it can actually use in the selected horizon. Hover or focus a point for details.</p>
+      <p class="muted small">Each point is one model, priced by spreading its subscription fee over the allowance it can actually use in the selected horizon. Hover or focus a point for details. <a href="./math.html">How the Pareto math and uncertainty band work &rarr;</a></p>
 
       <div class="legend" aria-label="Chart legend">
         <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> OpenCode Go model</span>
         <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / Codex model</span>
         <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Combined frontier (halo)</span>
         <span class="legend-item"><span class="swatch sw-stair" aria-hidden="true"></span> Frontier staircase</span>
+        <span class="legend-item"><span class="swatch sw-band" aria-hidden="true"></span> <span id="bandLegendLabel">90% modeled uncertainty band</span></span>
       </div>
+
+      <details class="uncertainty-panel" id="uncertaintyPanel">
+        <summary>Uncertainty model &mdash; inputs for the shaded band</summary>
+        <p class="muted small">Each draw perturbs model intelligence and effective cost, refits the combined frontier, and records the best intelligence affordable at each cost. The shaded band is the pointwise quantile envelope of those draws: modeled sensitivity, not an Artificial Analysis confidence interval. <a href="./math.html">Read the math &rarr;</a></p>
+        <div class="uncertainty-grid">
+          <label class="field">AA Index &sigma; (points)
+            <input type="number" id="unc-sigma-intelligence" min="0" step="0.1" inputmode="decimal" aria-label="AA Intelligence Index sigma in points">
+          </label>
+          <label class="field">log-cost &sigma; (ln)
+            <input type="number" id="unc-sigma-log-cost" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log effective cost">
+          </label>
+          <label class="field">assumed-allowance &sigma; (ln)
+            <input type="number" id="unc-sigma-log-assumed-allowance" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log assumed Codex allowance">
+          </label>
+          <label class="field">Monte Carlo draws
+            <select id="unc-draws">
+              <option value="500">500</option>
+              <option value="1000">1,000</option>
+              <option value="2000">2,000</option>
+              <option value="4000">4,000</option>
+              <option value="5000">5,000</option>
+            </select>
+          </label>
+          <label class="field">Band width
+            <select id="unc-band">
+              <option value="0.8">80%</option>
+              <option value="0.9">90%</option>
+              <option value="0.95">95%</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted small" id="uncertaintyHint"></p>
+      </details>
 
       <!-- Visible anchor target for header/nav links -->
       <div id="chart" class="chart-wrap" tabindex="-1"></div>
@@ -114,6 +149,7 @@
               <th scope="col">Model</th>
               <th scope="col">Provider</th>
               <th scope="col">AA Index</th>
+              <th scope="col">P(frontier)</th>
               <th scope="col">Effective $/task</th>
               <th scope="col">AA list $/task</th>
               <th scope="col">Horizon allowance</th>
@@ -137,6 +173,7 @@
                 <th scope="col">Provider</th>
                 <th scope="col">Effective $/task</th>
                 <th scope="col">AA Index</th>
+                <th scope="col">P(frontier)</th>
                 <th scope="col">AA list $/task</th>
                 <th scope="col">Horizon allowance</th>
                 <th scope="col">Binding cap</th>
@@ -181,6 +218,7 @@
       <li>Artificial Analysis task costs are benchmark estimates, not actual bills.</li>
       <li>Codex Pro’s weekly dollar allowance is unpublished — the 1:1 list-price assumption is the default, or set your known weekly allowance above.</li>
       <li>Effective cost assumes you use the available subscription allowance over the selected horizon; inside the allowance marginal cost is $0.</li>
+      <li>The shaded band is a modeled Monte Carlo sensitivity envelope (defaults: &sigma;<sub>I</sub> = 1.5 index points, &sigma;<sub>ln&nbsp;C</sub> = 0.30, &sigma;<sub>ln&nbsp;A</sub> = 0.50 for assumed 1:1 Codex allowances; 90%, 2,000 seeded draws) &mdash; not an Artificial Analysis confidence interval. <a href="./math.html">Read the math</a>.</li>
     </ul>
     <p class="muted small">Ranking runs locally in your browser from a static snapshot. Intelligence and task-cost data by <a href="https://artificialanalysis.ai/" rel="noopener">Artificial Analysis</a> via its Data API.</p>
   </div>

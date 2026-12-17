@@ -12,6 +12,16 @@
   var GO_FIVE_HOUR_FRACTION = 0.2;
   var GO_WEEKLY_FRACTION = 0.5;
   var GO_MONTHLY_FRACTION = 1.0;
+  var UNCERTAINTY_GRID_POINTS = 121;
+  var UNCERTAINTY_DOMAIN_SIGMAS = 2.0;
+  var DEFAULT_UNCERTAINTY = {
+    sigma_intelligence: 1.5,
+    sigma_log_cost: 0.30,
+    sigma_log_assumed_allowance: 0.50,
+    draws: 2000,
+    band: 0.90,
+    seed: 20261217
+  };
 
   var HORIZON_PRESETS = {
     '5h': { key: '5h', label: '5 hours', days: 5 / 24 },
@@ -323,6 +333,194 @@
     return best;
   }
 
+  // ---------- Pareto uncertainty (Monte Carlo sensitivity) ----------
+  function normalizeUncertainty(input) {
+    if (input === undefined || input === null) input = {};
+    if (typeof input !== 'object' || Array.isArray(input)) fail('uncertainty must be an object');
+    function numeric(name) {
+      var key = 'uncertainty.' + name;
+      if (input[name] === undefined || input[name] === null || input[name] === '') {
+        return DEFAULT_UNCERTAINTY[name];
+      }
+      return finiteNumber(input[name], key);
+    }
+    var cfg = {
+      sigma_intelligence: numeric('sigma_intelligence'),
+      sigma_log_cost: numeric('sigma_log_cost'),
+      sigma_log_assumed_allowance: numeric('sigma_log_assumed_allowance'),
+      draws: numeric('draws'),
+      band: numeric('band'),
+      seed: numeric('seed')
+    };
+    if (cfg.sigma_intelligence < 0) fail('uncertainty.sigma_intelligence must be >= 0');
+    if (cfg.sigma_log_cost < 0) fail('uncertainty.sigma_log_cost must be >= 0');
+    if (cfg.sigma_log_assumed_allowance < 0) fail('uncertainty.sigma_log_assumed_allowance must be >= 0');
+    if (Math.floor(cfg.draws) !== cfg.draws || cfg.draws < 200 || cfg.draws > 5000) {
+      fail('uncertainty.draws must be an integer between 200 and 5000');
+    }
+    if (!(cfg.band > 0 && cfg.band < 1)) fail('uncertainty.band must be between 0 and 1 (e.g. 0.9 for a 90% band)');
+    if (Math.floor(cfg.seed) !== cfg.seed || cfg.seed < 0 || cfg.seed > 4294967295) {
+      fail('uncertainty.seed must be an integer between 0 and 4294967295');
+    }
+    return cfg;
+  }
+
+  // Mulberry32: small deterministic 32-bit PRNG so bands are reproducible.
+  function makeRng(seed) {
+    var state = seed >>> 0;
+    return function () {
+      state = (state + 0x6D2B79F5) >>> 0;
+      var t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function quantileSorted(sorted, p) {
+    if (!sorted.length) return null;
+    var pos = (sorted.length - 1) * p;
+    var lo = Math.floor(pos);
+    var hi = Math.ceil(pos);
+    var loVal = sorted[lo];
+    if (!isFinite(loVal)) return null; // -Infinity marks a draw where no model fits the budget
+    var hiVal = sorted[hi];
+    if (!isFinite(hiVal)) return null;
+    if (lo === hi || loVal === hiVal) return loVal;
+    return loVal + (hiVal - loVal) * (pos - lo);
+  }
+
+  function analyzeUncertainty(rows, uncertaintyInput) {
+    var cfg = normalizeUncertainty(uncertaintyInput);
+    var count = rows.length;
+    var draws = cfg.draws;
+    var rng = makeRng(cfg.seed);
+    var probs = new Float64Array(count);
+    var sigmas = new Float64Array(count);
+
+    var xMin = Infinity;
+    var xMax = -Infinity;
+    rows.forEach(function (row, index) {
+      var pointCost = Math.max(row.cost_raw, 1e-12);
+      var assumed = row.binding_cap === 'assumed_1:1';
+      var sigma = Math.sqrt(
+        cfg.sigma_log_cost * cfg.sigma_log_cost +
+        (assumed ? cfg.sigma_log_assumed_allowance * cfg.sigma_log_assumed_allowance : 0)
+      );
+      sigmas[index] = sigma;
+      xMin = Math.min(xMin, pointCost * Math.exp(-UNCERTAINTY_DOMAIN_SIGMAS * sigma));
+      xMax = Math.max(xMax, pointCost * Math.exp(UNCERTAINTY_DOMAIN_SIGMAS * sigma));
+    });
+    if (!(isFinite(xMin) && isFinite(xMax) && xMin > 0)) {
+      xMin = 1e-6;
+      xMax = 1;
+    }
+    if (!(xMax > xMin)) {
+      xMin *= 0.9;
+      xMax = xMin / 0.9 * 1.2;
+      if (!(xMax > xMin)) xMax = xMin * 2;
+    }
+
+    var grid = new Float64Array(UNCERTAINTY_GRID_POINTS);
+    var logMin = Math.log(xMin);
+    var logMax = Math.log(xMax);
+    for (var g = 0; g < UNCERTAINTY_GRID_POINTS; g++) {
+      grid[g] = Math.exp(logMin + (logMax - logMin) * (g / (UNCERTAINTY_GRID_POINTS - 1)));
+    }
+    var bandSamples = [];
+    for (var gi = 0; gi < UNCERTAINTY_GRID_POINTS; gi++) {
+      bandSamples.push(new Float64Array(draws));
+    }
+
+    var sampledCost = new Float64Array(count);
+    var sampledIntel = new Float64Array(count);
+    var order = new Array(count);
+    for (var oi = 0; oi < count; oi++) order[oi] = oi;
+    function compareSampled(a, b) {
+      var diff = sampledCost[a] - sampledCost[b];
+      if (diff !== 0) return diff;
+      return sampledIntel[b] - sampledIntel[a];
+    }
+
+    for (var d = 0; d < draws; d++) {
+      for (var m = 0; m < count; m++) {
+        var u1 = 1 - rng(); // (0, 1] avoids log(0)
+        var u2 = rng();
+        var radius = Math.sqrt(-2 * Math.log(u1));
+        var theta = 2 * Math.PI * u2;
+        var zIntel = radius * Math.cos(theta);
+        var zCost = radius * Math.sin(theta);
+        sampledIntel[m] = rows[m].intelligence + cfg.sigma_intelligence * zIntel;
+        var point = Math.max(rows[m].cost_raw, 1e-12);
+        sampledCost[m] = point * Math.exp(sigmas[m] * zCost);
+      }
+      order.sort(compareSampled);
+      var bestIntel = -Infinity;
+      for (var k = 0; k < count; k++) {
+        var idx = order[k];
+        if (sampledIntel[idx] > bestIntel + 1e-12) {
+          probs[idx] += 1;
+          bestIntel = sampledIntel[idx];
+        }
+      }
+      var ptr = 0;
+      var maxIntel = -Infinity;
+      for (var s = 0; s < UNCERTAINTY_GRID_POINTS; s++) {
+        var budget = grid[s];
+        while (ptr < count && sampledCost[order[ptr]] <= budget) {
+          var fitIdx = order[ptr];
+          if (sampledIntel[fitIdx] > maxIntel) maxIntel = sampledIntel[fitIdx];
+          ptr++;
+        }
+        bandSamples[s][d] = maxIntel; // -Infinity when no sampled model fits the budget
+      }
+    }
+
+    var probabilities = {};
+    rows.forEach(function (row, index) {
+      probabilities[row.model_id] = round(probs[index] / draws, 4);
+    });
+
+    var qLo = (1 - cfg.band) / 2;
+    var qHi = 1 - qLo;
+    var bandCost = [];
+    var bandLow = [];
+    var bandMedian = [];
+    var bandHigh = [];
+    for (var j = 0; j < UNCERTAINTY_GRID_POINTS; j++) {
+      var sorted = Array.prototype.slice.call(bandSamples[j]);
+      sorted.sort(function (a, b) { return a - b; });
+      var low = quantileSorted(sorted, qLo);
+      if (low === null) continue; // trim budgets where fewer than qLo of draws can afford any model
+      var median = quantileSorted(sorted, 0.5);
+      var high = quantileSorted(sorted, qHi);
+      bandCost.push(round(grid[j], 8));
+      bandLow.push(round(low, 2));
+      bandMedian.push(median === null ? null : round(median, 2));
+      bandHigh.push(high === null ? null : round(high, 2));
+    }
+
+    return {
+      method: 'Monte Carlo parametric sensitivity: Normal AA Index, log-normal effective cost',
+      assumptions: {
+        sigma_intelligence: cfg.sigma_intelligence,
+        sigma_log_cost: cfg.sigma_log_cost,
+        sigma_log_assumed_allowance: cfg.sigma_log_assumed_allowance,
+        draws: cfg.draws,
+        band: cfg.band,
+        seed: cfg.seed,
+        grid_points: UNCERTAINTY_GRID_POINTS
+      },
+      probabilities: probabilities,
+      band: {
+        cost: bandCost,
+        low: bandLow,
+        median: bandMedian,
+        high: bandHigh
+      }
+    };
+  }
+
   function publicSubscription(subscription) {
     return {
       provider: subscription.provider,
@@ -353,6 +551,9 @@
       allowance_source: row.allowance_source,
       on_frontier: !!row.on_frontier
     };
+    if (row.frontier_probability !== undefined) {
+      result.frontier_probability = round(row.frontier_probability, 4);
+    }
     return extend(result, row.extra);
   }
 
@@ -374,6 +575,10 @@
     options = options || {};
     var built = buildRawRows(snapshot, options);
     var frontierRaw = paretoMark(built.rows, function (row) { return row.cost_raw; });
+    var uncertainty = analyzeUncertainty(built.rows, options.uncertainty);
+    built.rows.forEach(function (row) {
+      row.frontier_probability = uncertainty.probabilities[row.model_id];
+    });
     var sorted = built.rows.slice().sort(function (a, b) {
       return a.cost_raw - b.cost_raw || b.intelligence - a.intelligence || a.name.localeCompare(b.name);
     });
@@ -413,6 +618,7 @@
         sweet_spot: pickIds(sweet),
         quality_pick: pickIds(quality)
       },
+      uncertainty: uncertainty,
       assumptions: snapshot.assumptions,
       skipped: built.skipped
     };
@@ -565,6 +771,7 @@
           days: round(HORIZON_PRESETS[key].days, 4)
         };
       }),
+      uncertainty: normalizeUncertainty({}),
       assumptions: snapshot.assumptions
     };
   }
@@ -573,6 +780,7 @@
     WEEKS_PER_MONTH: WEEKS_PER_MONTH,
     DAYS_PER_MONTH: DAYS_PER_MONTH,
     HORIZON_PRESETS: HORIZON_PRESETS,
+    DEFAULT_UNCERTAINTY: DEFAULT_UNCERTAINTY,
     parseHorizon: parseHorizon,
     normalizeSubscriptions: normalizeSubscriptions,
     rankModels: rankModels,

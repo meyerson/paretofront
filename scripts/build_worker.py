@@ -21,6 +21,7 @@ def read_text(path: Path) -> str:
 def main() -> int:
     files = {
         "index_html": SITE / "index.html",
+        "math_html": SITE / "math.html",
         "styles_css": SITE / "styles.css",
         "core_js": SITE / "core.js",
         "app_js": SITE / "app.js",
@@ -34,7 +35,7 @@ def main() -> int:
         for path in missing:
             print(f"  - {path.relative_to(ROOT)}", file=sys.stderr)
         print(
-            "All of site/index.html, site/styles.css, site/core.js, "
+            "All of site/index.html, site/math.html, site/styles.css, site/core.js, "
             "site/app.js, site/snapshot.json and worker/worker.js must "
             "exist before building.",
             file=sys.stderr,
@@ -52,6 +53,7 @@ def main() -> int:
 
     embedded = {
         "index_html": contents["index_html"],
+        "math_html": contents["math_html"],
         "styles_css": contents["styles_css"],
         "core_js": contents["core_js"],
         "app_js": contents["app_js"],

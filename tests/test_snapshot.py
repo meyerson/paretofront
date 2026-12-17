@@ -348,3 +348,15 @@ def test_committed_snapshot_exists_and_has_expected_shape():
     assert snapshot["sources"]
     assert snapshot["assumptions"]
     assert snapshot["defaults"]["subscriptions"]
+
+
+def test_worker_bundle_sources_include_math_page_and_uncertainty():
+    worker_source = (ROOT / "worker" / "worker.js").read_text(encoding="utf-8")
+    builder_source = (ROOT / "scripts" / "build_worker.py").read_text(encoding="utf-8")
+    assert (ROOT / "site" / "math.html").exists()
+    assert "EMBEDDED.math_html" in worker_source
+    assert '"/math.html"' in worker_source and '"/math"' in worker_source
+    assert "function uncertaintySchema()" in worker_source
+    assert "uncertainty: uncertaintySchema()" in worker_source
+    assert 'SITE / "math.html"' in builder_source
+    assert '"math_html": contents["math_html"]' in builder_source

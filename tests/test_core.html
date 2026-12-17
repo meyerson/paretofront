@@ -96,6 +96,51 @@
   check('rank: summary counts models', ranked.summary.model_count === 4);
   check('rank: horizon echoed', ranked.horizon.key === 'week' && eq(ranked.horizon.days, 7));
 
+  // Uncertainty band + frontier probabilities
+  check('uncertainty: result includes uncertainty model', !!ranked.uncertainty);
+  check('uncertainty: defaults present', !!ranked.uncertainty && ranked.uncertainty.assumptions.draws === 2000 && ranked.uncertainty.assumptions.grid_points === 121 && eq(ranked.uncertainty.assumptions.band, 0.9));
+  check('uncertainty: every model has frontier probability', ranked.models.every(function (m) {
+    return typeof m.frontier_probability === 'number' && m.frontier_probability >= 0 && m.frontier_probability <= 1;
+  }));
+  check('uncertainty: deterministic frontier rows get probability', frontierIds.every(function (id) {
+    return ranked.uncertainty.probabilities[id] > 0.5;
+  }));
+  check('uncertainty: dominated model has low frontier probability', ranked.uncertainty.probabilities['opencode-go/dominated'] < 0.05);
+  var band = ranked.uncertainty.band;
+  check('uncertainty: band arrays are populated and aligned', band.cost.length >= 2 && band.low.length === band.cost.length && band.median.length === band.cost.length && band.high.length === band.cost.length);
+  check('uncertainty: band low <= high everywhere', band.low.every(function (lo, i) { return lo <= band.high[i] + 1e-9; }));
+  var repeat = ParetoCore.rankModels(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ]
+  });
+  check('uncertainty: same seed is deterministic', JSON.stringify(repeat.uncertainty) === JSON.stringify(ranked.uncertainty));
+  var zeroUncertainty = ParetoCore.rankModels(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ],
+    uncertainty: { sigma_intelligence: 0, sigma_log_cost: 0, sigma_log_assumed_allowance: 0, draws: 200, band: 0.9, seed: 7 }
+  });
+  check('uncertainty: zero sigma gives 0/1 frontier probabilities', frontierIds.every(function (id) {
+    return zeroUncertainty.uncertainty.probabilities[id] === 1;
+  }) && zeroUncertainty.uncertainty.probabilities['opencode-go/dominated'] === 0);
+  check('uncertainty: zero sigma collapses band', zeroUncertainty.uncertainty.band.low.every(function (lo, i, arr) {
+    return lo === zeroUncertainty.uncertainty.band.high[i];
+  }));
+  var threwInvalid = false;
+  try { ParetoCore.rankModels(snapshot, { horizon: 'week', uncertainty: { draws: 50 } }); } catch (e) { threwInvalid = true; }
+  check('uncertainty: invalid draws rejected', threwInvalid);
+  var threwBand = false;
+  try { ParetoCore.rankModels(snapshot, { horizon: 'week', uncertainty: { band: 1.2 } }); } catch (e) { threwBand = true; }
+  check('uncertainty: invalid band rejected', threwBand);
+  var threwNegSigma = false;
+  try { ParetoCore.rankModels(snapshot, { horizon: 'week', uncertainty: { sigma_intelligence: -1 } }); } catch (e) { threwNegSigma = true; }
+  check('uncertainty: negative sigma rejected', threwNegSigma);
+
   var planned = ParetoCore.planUsage(snapshot, {
     horizon: 'week',
     subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
@@ -122,6 +167,7 @@
   var horizonKeys = catalog.horizons.map(function (h) { return h.key; });
   check('catalog: horizons include week', horizonKeys.indexOf('week') !== -1);
   check('catalog: providers include both', catalog.providers.length === 2);
+  check('catalog: exposes default uncertainty config', !!catalog.uncertainty && catalog.uncertainty.draws === 2000);
 
   statusEl.textContent = failures === 0 ? 'PASS' : 'FAIL (' + failures + ' failures)';
   document.title = statusEl.textContent + ': ParetoCore harness';

@@ -84,6 +84,50 @@ function subscriptionSchema() {
   };
 }
 
+function uncertaintySchema() {
+  return {
+    type: "object",
+    description:
+      "Optional Monte Carlo uncertainty settings (modeled sensitivity, not AA confidence intervals); omitted fields use core defaults.",
+    properties: {
+      sigma_intelligence: {
+        type: "number",
+        minimum: 0,
+        description: "Normal noise sigma on AA Intelligence Index points (default 1.5)",
+      },
+      sigma_log_cost: {
+        type: "number",
+        minimum: 0,
+        description: "Log-normal noise sigma on effective cost (default 0.30)",
+      },
+      sigma_log_assumed_allowance: {
+        type: "number",
+        minimum: 0,
+        description: "Extra log-normal noise sigma for assumed_1:1 OpenAI plans (default 0.50)",
+      },
+      draws: {
+        type: "integer",
+        minimum: 200,
+        maximum: 5000,
+        description: "Monte Carlo draws (default 2000)",
+      },
+      band: {
+        type: "number",
+        exclusiveMinimum: 0,
+        exclusiveMaximum: 1,
+        description: "Central quantile band width (default 0.90)",
+      },
+      seed: {
+        type: "integer",
+        minimum: 0,
+        maximum: 4294967295,
+        description: "PRNG seed (default 20261217)",
+      },
+    },
+    additionalProperties: false,
+  };
+}
+
 function horizonSchema() {
   return {
     description: "week | month | quarter | year | 5h | {days: N}",
@@ -108,12 +152,13 @@ const MCP_TOOLS = [
   {
     name: "rank_models",
     description:
-      "Rank models available through the supplied subscription bundle by effective amortized USD cost per Artificial Analysis task over a horizon. Returns models, Pareto frontier and summary.",
+      "Rank models available through the supplied subscription bundle by effective amortized USD cost per Artificial Analysis task over a horizon. Returns models (with frontier_probability), Pareto frontier, modeled uncertainty band and summary.",
     inputSchema: {
       type: "object",
       properties: {
         subscriptions: subscriptionSchema(),
         horizon: horizonSchema(),
+        uncertainty: uncertaintySchema(),
       },
       additionalProperties: false,
     },
@@ -317,6 +362,15 @@ async function handleRequest(request) {
       EMBEDDED.index_html,
       "text/html; charset=utf-8",
       "no-cache"
+    );
+  }
+
+  if (pathname === "/math.html" || pathname === "/math") {
+    if (request.method !== "GET") return textResponse("Method not allowed", 405);
+    return assetResponse(
+      EMBEDDED.math_html,
+      "text/html; charset=utf-8",
+      "public, max-age=300"
     );
   }
 

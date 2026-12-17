@@ -182,6 +182,29 @@ details.advanced .advanced-body { margin-top: 6px; }
 .sw-codex { width: 12px; height: 12px; background: var(--violet); transform: rotate(45deg); border-radius: 2px; }
 .sw-frontier { width: 17px; height: 17px; border-radius: 50%; border: 2px solid var(--amber); background: #fff; box-shadow: inset 0 0 0 3px #fff, inset 0 0 0 6px var(--teal); }
 .sw-stair { width: 26px; height: 0; border-top: 3px dashed var(--amber); }
+.sw-band { width: 24px; height: 14px; border-radius: 3px; background: rgba(100, 116, 139, 0.22); border: 1px solid rgba(100, 116, 139, 0.35); }
+
+/* Uncertainty controls */
+.uncertainty-panel {
+  border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg);
+  padding: 10px 14px; margin: 0 0 14px;
+}
+.uncertainty-panel summary { cursor: pointer; font-weight: 700; color: var(--text); padding: 2px 0; }
+.uncertainty-panel summary:hover { color: var(--teal); }
+.uncertainty-panel[open] summary { margin-bottom: 6px; }
+.uncertainty-panel p { margin-bottom: 8px; }
+.uncertainty-grid {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 12px; margin: 8px 0 6px;
+}
+.uncertainty-grid .field {
+  display: block; font-size: 0.8rem; font-weight: 700; color: var(--muted); line-height: 1.3;
+}
+.uncertainty-grid input[type="number"], .uncertainty-grid select {
+  margin-top: 4px; padding: 7px 8px; font-size: 0.92rem;
+}
+@media (max-width: 760px) {
+  .uncertainty-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* Tables */
 .table-scroll { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
@@ -211,6 +234,34 @@ details.advanced .advanced-body { margin-top: 6px; }
 }
 #api code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 #api p code, #api li code { background: var(--bg); border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; font-size: 0.9em; }
+
+/* Math documentation page */
+.math-doc { max-width: 900px; }
+.math-doc h2 { margin-top: 0; }
+.math-doc h3 { margin-top: 1.5rem; }
+.math-doc p, .math-doc li { color: #1e293b; }
+.math-doc ul, .math-doc ol { padding-left: 1.3em; }
+.math-doc li { margin-bottom: 6px; }
+.math-doc code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em; background: #f1f5f9; border: 1px solid var(--border-soft);
+  border-radius: 5px; padding: 1px 5px;
+}
+.math-doc .formula {
+  background: #f8fafc; border: 1px solid var(--border-soft); border-left: 4px solid var(--teal);
+  border-radius: 8px; padding: 12px 16px; margin: 10px 0 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92rem; line-height: 1.65; overflow-x: auto; white-space: pre-wrap;
+}
+.math-doc .callout {
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  padding: 12px 16px; margin: 14px 0;
+}
+.math-doc .callout p:last-child { margin-bottom: 0; }
+.math-doc table.data-table { min-width: 0; font-size: 0.9rem; }
+.math-doc .toc { margin: 0; padding-left: 1.2em; }
+.math-doc .toc a { text-decoration: none; }
+.math-doc .toc a:hover { text-decoration: underline; }
 
 /* Footer */
 .site-footer { border-top: 1px solid var(--border-soft); background: var(--card); margin-top: 28px; padding: 22px 0 30px; }

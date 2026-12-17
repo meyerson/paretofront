@@ -11,7 +11,17 @@
   var AMBER = '#d97706';
   var HORIZONS = ['week', 'month', 'quarter', 'year'];
   var PARAM_KEY = { 'opencode-go': 'go', 'openai': 'codex' };
-  var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
+  var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  var UNCERTAINTY_PARAMS = {
+    sigma_intelligence: 'unc_i',
+    sigma_log_cost: 'unc_c',
+    sigma_log_assumed_allowance: 'unc_a'
+  };
+  var UNCERTAINTY_FIELDS = {
+    sigma_intelligence: 'unc-sigma-intelligence',
+    sigma_log_cost: 'unc-sigma-log-cost',
+    sigma_log_assumed_allowance: 'unc-sigma-log-assumed-allowance'
+  };
 
   var snapshot = null;
   var catalog = null; // {providers, defaults, ...}
@@ -64,6 +74,16 @@
   function fmtIndex(value) {
     if (value === null || value === undefined || !isFinite(value)) return '—';
     return String(Math.round(Number(value) * 100) / 100);
+  }
+  function fmtProb(value) {
+    if (value === null || value === undefined || !isFinite(value)) return '—';
+    var pct = Number(value) * 100;
+    if (pct >= 99.95) return '100%';
+    if (pct > 0 && pct < 0.05) return '<0.1%';
+    return pct.toFixed(1) + '%';
+  }
+  function fmtPct(value) {
+    return Math.round(Number(value) * 100) + '%';
   }
   function humanCap(cap) {
     switch (cap) {
@@ -164,6 +184,24 @@
   function syncUrl() {
     if (!catalog) return;
     var parts = [];
+    var defaults = uncertaintyDefaults();
+    Object.keys(UNCERTAINTY_PARAMS).forEach(function (key) {
+      var input = byId(UNCERTAINTY_FIELDS[key]);
+      if (!input || !defaults) return;
+      var raw = String(input.value || '').trim();
+      if (raw === '') return;
+      var n = Number(raw);
+      if (!isFinite(n) || Math.abs(n - Number(defaults[key])) < 1e-12) return;
+      parts.push(UNCERTAINTY_PARAMS[key] + '=' + encodeURIComponent(String(n)));
+    });
+    var drawsEl = byId('unc-draws');
+    if (drawsEl && defaults && Number(drawsEl.value) !== Number(defaults.draws)) {
+      parts.push('unc_draws=' + encodeURIComponent(String(Number(drawsEl.value))));
+    }
+    var bandEl = byId('unc-band');
+    if (bandEl && defaults && Math.abs(Number(bandEl.value) - Number(defaults.band)) > 1e-12) {
+      parts.push('unc_band=' + encodeURIComponent(String(Number(bandEl.value))));
+    }
     providers.forEach(function (provider) {
       var card = byId('card-' + provider.id);
       if (!card) return;
@@ -191,6 +229,99 @@
     if (!input) return null;
     var v = String(input.value || '').trim();
     return v === '' ? null : v;
+  }
+
+  // ---------- Uncertainty controls ----------
+  function uncertaintyDefaults() {
+    if (catalog && catalog.uncertainty) return catalog.uncertainty;
+    if (window.ParetoCore && window.ParetoCore.DEFAULT_UNCERTAINTY) return window.ParetoCore.DEFAULT_UNCERTAINTY;
+    return null;
+  }
+  function ensureSelectOption(select, value) {
+    if (!select) return;
+    var exists = false;
+    Array.prototype.forEach.call(select.options, function (opt) {
+      if (Number(opt.value) === Number(value)) exists = true;
+    });
+    if (!exists) {
+      var opt = document.createElement('option');
+      opt.value = String(value);
+      opt.textContent = String(value);
+      select.appendChild(opt);
+    }
+    select.value = String(value);
+  }
+  function setupUncertaintyControls(params) {
+    var defaults = uncertaintyDefaults();
+    if (!defaults) return;
+    params = params || {};
+    Object.keys(UNCERTAINTY_FIELDS).forEach(function (key) {
+      var input = byId(UNCERTAINTY_FIELDS[key]);
+      if (!input) return;
+      var value = defaults[key];
+      var rawParam = params[UNCERTAINTY_PARAMS[key]];
+      if (rawParam !== undefined && rawParam !== '') {
+        var candidate = Number(rawParam);
+        if (isFinite(candidate) && candidate >= 0) value = candidate;
+      }
+      input.value = String(value);
+      input.addEventListener('change', render);
+    });
+    var drawsEl = byId('unc-draws');
+    if (drawsEl) {
+      var draws = defaults.draws;
+      if (params.unc_draws !== undefined && params.unc_draws !== '') {
+        var candidateDraws = Number(params.unc_draws);
+        if (isFinite(candidateDraws) && candidateDraws >= 200 && candidateDraws <= 5000 && Math.floor(candidateDraws) === candidateDraws) draws = candidateDraws;
+      }
+      ensureSelectOption(drawsEl, draws);
+      drawsEl.addEventListener('change', render);
+    }
+    var bandEl = byId('unc-band');
+    if (bandEl) {
+      var band = defaults.band;
+      if (params.unc_band !== undefined && params.unc_band !== '') {
+        var candidateBand = Number(params.unc_band);
+        if (isFinite(candidateBand) && candidateBand > 0 && candidateBand < 1) band = candidateBand;
+      }
+      ensureSelectOption(bandEl, band);
+      bandEl.addEventListener('change', render);
+    }
+    var hint = byId('uncertaintyHint');
+    if (hint) {
+      hint.textContent = 'Defaults: sigma_I = ' + defaults.sigma_intelligence +
+        ' index points; sigma_lnC = ' + defaults.sigma_log_cost +
+        '; sigma_lnA = ' + defaults.sigma_log_assumed_allowance +
+        ' (added only to assumed 1:1 allowances); ' + defaults.draws +
+        ' draws; ' + fmtPct(defaults.band) + ' band; fixed seed ' + defaults.seed +
+        '. Larger sigma widens the band; zero sigma collapses the modeled uncertainty.';
+    }
+  }
+  function selectedUncertainty() {
+    var defaults = uncertaintyDefaults() || {};
+    var cfg = { seed: defaults.seed };
+    Object.keys(UNCERTAINTY_FIELDS).forEach(function (key) {
+      var input = byId(UNCERTAINTY_FIELDS[key]);
+      if (!input) return;
+      var raw = String(input.value || '').trim();
+      if (raw === '') throw new Error('Uncertainty: enter a value for ' + key + ' (reload the page to restore defaults).');
+      var n = Number(raw);
+      if (!isFinite(n)) throw new Error('Uncertainty: "' + raw + '" is not a finite number for ' + key + '.');
+      cfg[key] = n;
+    });
+    var drawsEl = byId('unc-draws');
+    if (drawsEl) {
+      var draws = Number(drawsEl.value);
+      if (!isFinite(draws)) throw new Error('Uncertainty: choose a number of Monte Carlo draws.');
+      cfg.draws = draws;
+    }
+    var bandEl = byId('unc-band');
+    if (bandEl) {
+      var band = Number(bandEl.value);
+      if (!isFinite(band)) throw new Error('Uncertainty: choose a band width.');
+      cfg.band = band;
+    }
+    return cfg;
   }
 
   // ---------- Controls ----------
@@ -473,6 +604,28 @@
     var plotRight = margin.left + plotW;
     var plotBottom = margin.top + plotH;
 
+    var uncertainty = result.uncertainty || null;
+    var band = uncertainty && uncertainty.band ? uncertainty.band : null;
+    var bandPts = [];
+    var bandMedianPts = [];
+    if (band && band.cost && band.low && band.high) {
+      for (var bi = 0; bi < band.cost.length; bi++) {
+        var bCost = Number(band.cost[bi]);
+        var bLow = Number(band.low[bi]);
+        var bHigh = Number(band.high[bi]);
+        if (!(isFinite(bCost) && bCost > 0 && isFinite(bLow) && isFinite(bHigh))) continue;
+        bandPts.push({ cost: bCost, low: bLow, high: bHigh });
+        if (band.median && band.median[bi] !== null && band.median[bi] !== undefined) {
+          var bMed = Number(band.median[bi]);
+          if (isFinite(bMed)) bandMedianPts.push({ cost: bCost, median: bMed });
+        }
+      }
+    }
+    var bandLegend = byId('bandLegendLabel');
+    if (bandLegend && uncertainty && uncertainty.assumptions) {
+      bandLegend.textContent = fmtPct(uncertainty.assumptions.band) + ' modeled uncertainty band';
+    }
+
     var minCost = Infinity, maxCost = -Infinity, minInt = Infinity, maxInt = -Infinity;
     models.forEach(function (m) {
       if (m.cost < minCost) minCost = m.cost;
@@ -480,20 +633,28 @@
       if (m.intelligence < minInt) minInt = m.intelligence;
       if (m.intelligence > maxInt) maxInt = m.intelligence;
     });
+    var minYVal = minInt, maxYVal = maxInt;
+    bandPts.forEach(function (p) {
+      if (p.cost < minCost) minCost = p.cost;
+      if (p.cost > maxCost) maxCost = p.cost;
+      if (p.low < minYVal) minYVal = p.low;
+      if (p.high > maxYVal) maxYVal = p.high;
+    });
     var logMinAll = Math.log(minCost), logMaxAll = Math.log(maxCost);
     var logRange = logMaxAll - logMinAll;
     if (!(logRange > 0)) logRange = 1;
-    var domLogMin = logMinAll - logRange * 0.12;
-    var domLogMax = logMaxAll + logRange * 0.12;
+    var xPad = bandPts.length >= 2 ? 0.05 : 0.12;
+    var domLogMin = logMinAll - logRange * xPad;
+    var domLogMax = logMaxAll + logRange * xPad;
     var domMin = Math.exp(domLogMin), domMax = Math.exp(domLogMax);
 
     function xFor(cost) {
       return margin.left + ((Math.log(cost) - domLogMin) / (domLogMax - domLogMin)) * plotW;
     }
-    var yMin = Math.max(0, Math.floor((minInt - 4) / 5) * 5);
-    var yMax = Math.ceil((maxInt + 3) / 5) * 5;
+    var yMin = Math.max(0, Math.floor((minYVal - 4) / 5) * 5);
+    var yMax = Math.ceil((maxYVal + 3) / 5) * 5;
     var rawStep = (yMax - yMin) / 5;
-    var steps = [1, 2, 5, 10, 20];
+    var steps = [1, 2, 5, 10, 20, 50, 100];
     var step = steps[steps.length - 1];
     for (var si = 0; si < steps.length; si++) { if (steps[si] >= rawStep) { step = steps[si]; break; } }
     yMin = Math.floor(yMin / step) * step;
@@ -511,7 +672,8 @@
     var ariaLabel = 'Pareto chart: effective cost per AA task (log scale) versus AA Intelligence Index for ' +
       models.length + ' models. Frontier has ' + frontier.length + ' models.' +
       (cheapest ? ' Cheapest is ' + cheapest.name + ' at ' + fmtCost(cheapest.cost) + ' per task.' : '') +
-      (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '');
+      (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '') +
+      (bandPts.length >= 2 && uncertainty ? ' Shaded ' + fmtPct(uncertainty.assumptions.band) + ' modeled uncertainty band from ' + uncertainty.assumptions.draws + ' Monte Carlo draws.' : '');
 
     var svg = svgEl('svg', {
       'viewBox': '0 0 ' + W + ' ' + H,
@@ -546,10 +708,17 @@
     }, 'AA Intelligence Index (higher is better)'));
 
     function tooltip(row) {
-      return row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
-        '\nEffective ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence) +
-        '\nHorizon allowance ' + fmtMoney(row.allowance_usd, 2) + ' (' + humanCap(row.binding_cap) + ')' +
+      var text = row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
+        '\nEffective ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
+      if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
+        text += '\nP(frontier) ' + fmtProb(row.frontier_probability) +
+          (uncertainty && uncertainty.assumptions
+            ? ' over ' + uncertainty.assumptions.draws + ' draws (' + fmtPct(uncertainty.assumptions.band) + ' band)'
+            : '');
+      }
+      text += '\nHorizon allowance ' + fmtMoney(row.allowance_usd, 2) + ' (' + humanCap(row.binding_cap) + ')' +
         '\n' + (row.allowance_source || '');
+      return text;
     }
     function drawPoint(row, isFrontier) {
       var cx = xFor(row.cost), cy = yFor(row.intelligence);
@@ -578,6 +747,40 @@
       }
       svg.appendChild(g);
       return { x: cx, y: cy };
+    }
+
+    // Uncertainty band: pointwise Monte Carlo quantile envelope over the budget axis.
+    if (bandPts.length >= 2 && uncertainty && uncertainty.assumptions) {
+      var clipId = 'pf-plot-clip';
+      var defs = svgEl('defs', {});
+      var clip = svgEl('clipPath', { id: clipId });
+      clip.appendChild(svgEl('rect', { x: margin.left, y: margin.top, width: plotW, height: plotH }));
+      defs.appendChild(clip);
+      svg.appendChild(defs);
+      var bandGroup = svgEl('g', { 'clip-path': 'url(#' + clipId + ')' });
+      var bandD = '';
+      bandPts.forEach(function (p, i) {
+        bandD += (i === 0 ? 'M ' : ' L ') + xFor(p.cost).toFixed(1) + ' ' + yFor(p.high).toFixed(1);
+      });
+      for (var bj = bandPts.length - 1; bj >= 0; bj--) {
+        bandD += ' L ' + xFor(bandPts[bj].cost).toFixed(1) + ' ' + yFor(bandPts[bj].low).toFixed(1);
+      }
+      bandD += ' Z';
+      bandGroup.appendChild(svgEl('path', {
+        d: bandD, fill: '#64748b', 'fill-opacity': 0.18, stroke: 'none',
+        'data-role': 'uncertainty-band'
+      }));
+      if (bandMedianPts.length >= 2) {
+        var medianD = '';
+        bandMedianPts.forEach(function (p, i) {
+          medianD += (i === 0 ? 'M ' : ' L ') + xFor(p.cost).toFixed(1) + ' ' + yFor(p.median).toFixed(1);
+        });
+        bandGroup.appendChild(svgEl('path', {
+          d: medianD, fill: 'none', stroke: '#64748b', 'stroke-width': 1.5,
+          'stroke-dasharray': '2 4', opacity: 0.7, 'data-role': 'uncertainty-median'
+        }));
+      }
+      svg.appendChild(bandGroup);
     }
 
     // Non-frontier first, then staircase, then frontier points on top
@@ -667,9 +870,18 @@
     wrap.appendChild(svg);
     var caption = byId('chartCaption');
     if (caption) {
-      caption.textContent = result.models.length + ' models \u00b7 ' + frontier.length +
-        ' on the combined frontier (amber halo + staircase). ' +
+      var captionText = result.models.length + ' models \u00b7 ' + frontier.length +
+        ' on the deterministic frontier (amber halo + staircase). ' +
         'Points on the staircase are never beaten on both price and intelligence by another point to their lower-left/right.';
+      if (bandPts.length >= 2 && uncertainty && uncertainty.assumptions) {
+        var ua = uncertainty.assumptions;
+        captionText += ' Shaded band: ' + fmtPct(ua.band) + ' pointwise Monte Carlo envelope over ' +
+          ua.draws + ' seeded draws (sigma_I=' + ua.sigma_intelligence +
+          ', sigma_lnC=' + ua.sigma_log_cost +
+          ', sigma_lnA=' + ua.sigma_log_assumed_allowance +
+          '); dotted slate line is the band median. Modeled sensitivity, not an Artificial Analysis confidence interval.';
+      }
+      caption.textContent = captionText;
     }
   }
 
@@ -692,6 +904,7 @@
       provCell.appendChild(badgeSpan(row));
       tr.appendChild(provCell);
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
+      tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
       tr.appendChild(el('td', 'num', fmtCost(row.cost)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
       tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
@@ -727,6 +940,7 @@
       tr.appendChild(provCell);
       tr.appendChild(el('td', 'num', fmtCost(row.cost)));
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
+      tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
       tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
       tr.appendChild(el('td', null, humanCap(row.binding_cap)));
@@ -763,7 +977,8 @@
     try {
       result = window.ParetoCore.rankModels(snapshot, {
         subscriptions: collected.subscriptions,
-        horizon: selectedHorizon()
+        horizon: selectedHorizon(),
+        uncertainty: selectedUncertainty()
       });
     } catch (err) {
       hideResultsSections();
@@ -818,6 +1033,7 @@
       providers = catalog.providers || [];
       var params = parseParams();
       buildControls(params);
+      setupUncertaintyControls(params);
       var fetched = byId('snapshotFetched');
       if (fetched && snapshot.fetched_at) fetched.textContent = String(snapshot.fetched_at);
       render();
