@@ -1,0 +1,837 @@
+/*
+ * ParetoFront single-page app.
+ * Loads ./snapshot.json, builds controls from ParetoCore.subscriptionCatalog,
+ * renders ranking from ParetoCore.rankModels. No modules, no dependencies.
+ */
+(function () {
+  'use strict';
+
+  var GO_COLOR = '#0f766e';
+  var CODEX_COLOR = '#6d28d9';
+  var AMBER = '#d97706';
+  var HORIZONS = ['week', 'month', 'quarter', 'year'];
+  var PARAM_KEY = { 'opencode-go': 'go', 'openai': 'codex' };
+  var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
+
+  var snapshot = null;
+  var catalog = null; // {providers, defaults, ...}
+  var providers = []; // catalog providers
+  var weeklyTimer = null;
+  var copyTimer = null;
+
+  // ---------- DOM helpers (textContent only for dynamic data) ----------
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function svgEl(tag, attrs, text) {
+    var node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+      for (var k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k)) node.setAttribute(k, attrs[k]);
+      }
+    }
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function clear(node) {
+    while (node && node.firstChild) node.removeChild(node.firstChild);
+  }
+  function byId(id) { return document.getElementById(id); }
+
+  // ---------- Formatting ----------
+  function fmtMoney(value, digits) {
+    if (value === null || value === undefined || !isFinite(value)) return '—';
+    var d = digits === undefined ? 2 : digits;
+    var parts = Number(value).toFixed(d).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return '$' + parts.join('.');
+  }
+  // $0.0026 under $1 … 4dp below $10, 2dp at/above $10 (keeps $1.0144-style precision).
+  function fmtCost(value) {
+    if (value === null || value === undefined || !isFinite(value)) return '—';
+    var v = Number(value);
+    if (Math.abs(v) < 10) return '$' + v.toFixed(4);
+    return fmtMoney(v, 2);
+  }
+  function fmtTick(value) {
+    if (value >= 1) return '$' + String(Math.round(value * 100) / 100);
+    var s = String(parseFloat(value.toFixed(4)));
+    return '$' + s;
+  }
+  function fmtIndex(value) {
+    if (value === null || value === undefined || !isFinite(value)) return '—';
+    return String(Math.round(Number(value) * 100) / 100);
+  }
+  function humanCap(cap) {
+    switch (cap) {
+      case 'monthly': return 'Monthly';
+      case 'weekly': return 'Weekly';
+      case '5h': return '5-hour';
+      case 'assumed_1:1': return 'Assumed 1:1';
+      case 'weekly_allowance_override': return 'Weekly override';
+      default: return cap ? String(cap) : '—';
+    }
+  }
+  function assumptionNote(row) {
+    if (row.provider === 'opencode-go') return 'Published per-model allowance';
+    if (row.binding_cap === 'weekly_allowance_override') return 'Your weekly allowance override';
+    if (row.binding_cap === 'assumed_1:1') return 'Assumed 1:1 weekly allowance';
+    return row.allowance_source || '—';
+  }
+  function providerBadgeText(row) {
+    if (row.provider === 'opencode-go') return 'Go';
+    if (row.provider === 'openai') return 'Codex Pro';
+    return row.provider_name || row.provider;
+  }
+  function badgeClass(providerId) {
+    if (providerId === 'opencode-go') return 'badge badge-go';
+    if (providerId === 'openai') return 'badge badge-codex';
+    return 'badge';
+  }
+  function providerColor(providerId, fallback) {
+    if (providerId === 'opencode-go') return GO_COLOR;
+    if (providerId === 'openai') return CODEX_COLOR;
+    return fallback || '#475569';
+  }
+
+  // ---------- Error / status ----------
+  function showError(message) {
+    var box = byId('errorBox');
+    var text = byId('errorText');
+    if (text) text.textContent = message ? ' ' + message : '';
+    if (box) box.hidden = !message;
+  }
+  function hideResultsSections() {
+    var rec = byId('recommendation');
+    var chartSec = byId('chartSection');
+    var frontierSec = byId('frontierSection');
+    if (rec) rec.hidden = true;
+    if (chartSec) chartSec.hidden = true;
+    if (frontierSec) frontierSec.hidden = true;
+  }
+
+  // ---------- URL state ----------
+  function paramKeyFor(providerId) {
+    return PARAM_KEY[providerId] || providerId;
+  }
+  function parseParams() {
+    var params = {};
+    try {
+      var search = window.location.search || '';
+      search.replace(/^\?/, '').split('&').forEach(function (pair) {
+        if (!pair) return;
+        var idx = pair.indexOf('=');
+        var k = idx >= 0 ? pair.slice(0, idx) : pair;
+        var v = idx >= 0 ? pair.slice(idx + 1) : '';
+        try { params[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); }
+        catch (e) { params[k] = v; }
+      });
+    } catch (e) { /* fall back to defaults */ }
+    return params;
+  }
+  function horizonFromParams(params) {
+    var h = String(params.horizon || 'week').toLowerCase();
+    return HORIZONS.indexOf(h) >= 0 ? h : 'week';
+  }
+  function weeklyFromParams(params) {
+    if (!params.codex_weekly) return '';
+    var n = Number(params.codex_weekly);
+    return (isFinite(n) && n > 0) ? String(params.codex_weekly) : '';
+  }
+  function defaultSubFor(providerId) {
+    if (catalog && catalog.defaults && catalog.defaults.subscriptions) {
+      for (var i = 0; i < catalog.defaults.subscriptions.length; i++) {
+        if (catalog.defaults.subscriptions[i].provider === providerId) return catalog.defaults.subscriptions[i];
+      }
+    }
+    return null;
+  }
+  function initialStateFor(provider, params) {
+    var def = defaultSubFor(provider.id);
+    var planIds = provider.plans.map(function (p) { return p.id; });
+    var defaultPlan = (def && planIds.indexOf(def.plan) >= 0) ? def.plan : planIds[0];
+    var key = paramKeyFor(provider.id);
+    var raw = params[key];
+    if (raw === undefined) return { checked: true, plan: defaultPlan };
+    if (raw === 'off') return { checked: false, plan: defaultPlan };
+    if (planIds.indexOf(raw) >= 0) return { checked: true, plan: raw };
+    return { checked: true, plan: defaultPlan }; // unknown value -> default
+  }
+
+  function syncUrl() {
+    if (!catalog) return;
+    var parts = [];
+    providers.forEach(function (provider) {
+      var card = byId('card-' + provider.id);
+      if (!card) return;
+      var check = card.querySelector('input[type="checkbox"]');
+      var select = card.querySelector('select');
+      var value = (check && check.checked && select) ? select.value : 'off';
+      parts.push(encodeURIComponent(paramKeyFor(provider.id)) + '=' + encodeURIComponent(value));
+    });
+    var horizon = selectedHorizon();
+    parts.push('horizon=' + encodeURIComponent(horizon));
+    var weekly = readWeeklyRaw();
+    if (weekly !== null && weekly !== '') {
+      var n = Number(weekly);
+      if (isFinite(n) && n > 0) parts.push('codex_weekly=' + encodeURIComponent(String(n)));
+    }
+    var url = window.location.pathname + '?' + parts.join('&') + window.location.hash;
+    try { window.history.replaceState(null, '', url); } catch (e) { /* non-fatal */ }
+  }
+  function selectedHorizon() {
+    var checked = document.querySelector('input[name="horizon"]:checked');
+    return checked ? checked.value : 'week';
+  }
+  function readWeeklyRaw() {
+    var input = byId('weekly-openai');
+    if (!input) return null;
+    var v = String(input.value || '').trim();
+    return v === '' ? null : v;
+  }
+
+  // ---------- Controls ----------
+  function planOptionLabel(plan) {
+    var label = plan.name || plan.id;
+    var price = '$' + String(Math.round(Number(plan.monthly_usd) * 100) / 100) + '/mo';
+    if (label.indexOf('$') < 0) label = label + ' — ' + price;
+    if (plan.note) label = label + ' (' + plan.note + ')';
+    return label;
+  }
+  function buildControls(params) {
+    var container = byId('providerCards');
+    clear(container);
+    var horizon = horizonFromParams(params);
+    var horizonRadios = document.querySelectorAll('input[name="horizon"]');
+    Array.prototype.forEach.call(horizonRadios, function (radio) {
+      radio.checked = radio.value === horizon;
+    });
+
+    providers.forEach(function (provider) {
+      var state = initialStateFor(provider, params);
+      var card = el('div', 'provider-card');
+      card.id = 'card-' + provider.id;
+      var color = providerColor(provider.id, provider.color);
+      card.style.borderTopColor = color;
+
+      var head = el('div', 'provider-head');
+      var check = document.createElement('input');
+      check.type = 'checkbox';
+      check.id = 'check-' + provider.id;
+      check.checked = state.checked;
+      check.setAttribute('aria-label', 'Include ' + provider.name);
+      var nameLabel = document.createElement('label');
+      nameLabel.htmlFor = check.id;
+      var nameSpan = el('span', 'provider-name', provider.name);
+      nameLabel.appendChild(nameSpan);
+      if (provider.allowance && provider.allowance.note) {
+        var sub = el('span', 'model-sub', provider.id === 'openai'
+          ? 'Weekly dollar allowance unpublished — see Assumptions.'
+          : 'Per-model published allowance.');
+        nameLabel.appendChild(sub);
+      }
+      head.appendChild(check);
+      head.appendChild(nameLabel);
+      card.appendChild(head);
+
+      var body = el('div', 'provider-body');
+      var planLabel = el('label', null, 'Plan');
+      planLabel.htmlFor = 'plan-' + provider.id;
+      planLabel.id = 'plan-label-' + provider.id;
+      var planRow = el('div', 'plan-row');
+      var select = document.createElement('select');
+      select.id = 'plan-' + provider.id;
+      select.setAttribute('aria-labelledby', planLabel.id);
+      provider.plans.forEach(function (plan) {
+        var opt = document.createElement('option');
+        opt.value = plan.id;
+        opt.textContent = planOptionLabel(plan);
+        select.appendChild(opt);
+      });
+      select.value = state.plan;
+      var price = el('span', 'plan-price');
+      planRow.appendChild(select);
+      planRow.appendChild(price);
+      body.appendChild(planLabel);
+      body.appendChild(planRow);
+      updatePrice(provider, select, price);
+
+      if (provider.id === 'openai') {
+        var details = el('details', 'advanced');
+        var summary = el('summary', null, 'Assumptions / advanced');
+        details.appendChild(summary);
+        var advBody = el('div', 'advanced-body');
+        var wLabel = el('label', null, 'Known weekly allowance (USD) — optional');
+        wLabel.htmlFor = 'weekly-openai';
+        var wInput = document.createElement('input');
+        wInput.type = 'number';
+        wInput.id = 'weekly-openai';
+        wInput.min = '0';
+        wInput.step = 'any';
+        wInput.inputMode = 'decimal';
+        wInput.value = weeklyFromParams(params);
+        wInput.placeholder = 'Blank = 1:1 default';
+        var hintId = 'weekly-openai-hint';
+        wInput.setAttribute('aria-describedby', hintId);
+        var hint = el('p', 'muted small', 'Blank keeps the default 1:1 list-price assumption (weekly fee valued as allowance). Set this only if you know your weekly dollar allowance.');
+        hint.id = hintId;
+        advBody.appendChild(wLabel);
+        advBody.appendChild(wInput);
+        advBody.appendChild(hint);
+        details.appendChild(advBody);
+        details.id = 'advanced-openai';
+        body.appendChild(details);
+      } else if (provider.allowance && provider.allowance.note) {
+        body.appendChild(el('p', 'muted small provider-allowance-note', provider.allowance.note));
+      }
+
+      card.appendChild(body);
+      container.appendChild(card);
+
+      check.addEventListener('change', function () {
+        updateCardState(provider);
+        render();
+      });
+      select.addEventListener('change', function () {
+        updatePrice(provider, select, price);
+        render();
+      });
+      if (provider.id === 'openai') {
+        var weeklyInput = byId('weekly-openai');
+        weeklyInput.addEventListener('input', function () {
+          if (weeklyTimer) clearTimeout(weeklyTimer);
+          weeklyTimer = setTimeout(render, 300);
+        });
+        weeklyInput.addEventListener('change', render);
+      }
+      updateCardState(provider);
+    });
+  }
+  function updatePrice(provider, select, priceEl) {
+    var plan = null;
+    provider.plans.forEach(function (p) { if (p.id === select.value) plan = p; });
+    if (plan && priceEl) priceEl.textContent = fmtMoney(plan.monthly_usd, 0) + '/mo';
+  }
+  function updateCardState(provider) {
+    var card = byId('card-' + provider.id);
+    if (!card) return;
+    var check = card.querySelector('input[type="checkbox"]');
+    var on = !!(check && check.checked);
+    card.classList.toggle('is-off', !on);
+    var select = card.querySelector('select');
+    if (select) select.disabled = !on;
+    card.querySelectorAll('input[type="number"]').forEach(function (n) { n.disabled = !on; });
+    var details = card.querySelector('details.advanced');
+    if (details) details.hidden = !on;
+  }
+  function collectSubscriptions() {
+    var subs = [];
+    var weeklyError = null;
+    providers.forEach(function (provider) {
+      var card = byId('card-' + provider.id);
+      if (!card) return;
+      var check = card.querySelector('input[type="checkbox"]');
+      if (!check || !check.checked) return;
+      var select = card.querySelector('select');
+      var plan = null;
+      provider.plans.forEach(function (p) { if (p.id === select.value) plan = p; });
+      if (!plan) return;
+      var sub = {
+        provider: provider.id,
+        plan: plan.id,
+        monthly_usd: plan.monthly_usd
+      };
+      if (provider.id === 'openai') {
+        sub.weekly_allowance_usd = null;
+        var raw = readWeeklyRaw();
+        if (raw !== null) {
+          var n = Number(raw);
+          if (!isFinite(n) || n <= 0) weeklyError = 'Known weekly allowance must be a positive number (USD), or leave it blank for the 1:1 default.';
+          else sub.weekly_allowance_usd = n;
+        }
+      }
+      subs.push(sub);
+    });
+    return { subscriptions: subs, weeklyError: weeklyError };
+  }
+
+  // ---------- Copy link ----------
+  function setCopyStatus(text) {
+    var status = byId('copyStatus');
+    if (status) status.textContent = text;
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'absolute';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function onCopyClick() {
+    syncUrl();
+    var url = window.location.href;
+    function done(ok) {
+      setCopyStatus(ok ? 'Copied — link is on your clipboard.' : 'Copy failed — copy the URL from the address bar.');
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () { setCopyStatus(''); }, 2500);
+    }
+    if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText) {
+      window.navigator.clipboard.writeText(url).then(function () { done(true); }, function () {
+        done(fallbackCopy(url));
+      });
+    } else {
+      done(fallbackCopy(url));
+    }
+  }
+
+  // ---------- Recommendation ----------
+  function pickCard(pick, label, cls) {
+    var card = el('div', 'pick-card ' + cls);
+    card.appendChild(el('p', 'pick-label', label));
+    card.appendChild(el('p', 'pick-name', pick.name));
+    card.appendChild(el('p', 'pick-cost', fmtCost(pick.cost) + ' per AA task'));
+    var meta = el('p', 'muted pick-meta');
+    meta.appendChild(document.createTextNode('AA index ' + fmtIndex(pick.intelligence) + ' · '));
+    var badge = el('span', badgeClass(pick.provider), providerBadgeText(pick));
+    meta.appendChild(badge);
+    if (pick.plan_name) meta.appendChild(document.createTextNode(' · ' + pick.plan_name));
+    card.appendChild(meta);
+    return card;
+  }
+  function samePick(a, b) { return !!(a && b && a.model_id === b.model_id); }
+  function buildSentence(result) {
+    var s = result.summary;
+    var fee = fmtMoney(s.total_horizon_fee_usd, 2);
+    var horizonLabel = (result.horizon && result.horizon.label ? String(result.horizon.label) : 'week').toLowerCase();
+    var prefix = 'Over a ' + horizonLabel + ' you\u2019re allocating ' + fee + ' of subscriptions. ';
+    var cheapest = s.cheapest, sweet = s.sweet_spot, quality = s.quality_pick;
+    if (!cheapest) return prefix + 'No models are available for this bundle.';
+    function at(pick) { return pick.name + ' at ' + fmtCost(pick.cost) + ' per AA task (AA index ' + fmtIndex(pick.intelligence) + ')'; }
+    if (samePick(cheapest, sweet) && samePick(cheapest, quality)) {
+      return prefix + 'Start with ' + at(cheapest) + ' \u2014 it is both the cheapest and the highest-quality option in this bundle.';
+    }
+    if (samePick(cheapest, sweet) && !samePick(cheapest, quality)) {
+      return prefix + 'Start with ' + at(cheapest) + ' \u2014 it is both the cheapest and the sweet spot; top quality is ' + at(quality) + '.';
+    }
+    if (samePick(sweet, quality) && !samePick(cheapest, sweet)) {
+      return prefix + 'Start with ' + at(cheapest) + '; the sweet spot and top quality is ' + at(sweet) + '.';
+    }
+    if (samePick(cheapest, quality)) {
+      return prefix + 'Start with ' + at(cheapest) + ' \u2014 it is both the cheapest and top quality.';
+    }
+    return prefix + 'Start with ' + at(cheapest) + '; the sweet spot is ' + at(sweet) + '; top quality is ' + at(quality) + '.';
+  }
+  function renderRecommendation(result) {
+    var wrap = byId('recommendation');
+    var sentence = byId('recommendationSentence');
+    var cards = byId('pickCards');
+    sentence.textContent = buildSentence(result);
+    clear(cards);
+    var s = result.summary;
+    if (s.cheapest) cards.appendChild(pickCard(s.cheapest, 'Cheapest', 'pick-cheapest'));
+    if (s.sweet_spot) cards.appendChild(pickCard(s.sweet_spot, 'Sweet spot', 'pick-sweet'));
+    if (s.quality_pick) cards.appendChild(pickCard(s.quality_pick, 'Top quality', 'pick-quality'));
+    wrap.hidden = false;
+  }
+
+  // ---------- Chart ----------
+  function rectsOverlap(a, b) {
+    return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+  }
+  function overlapArea(a, b) {
+    var ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+    var oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    return ox * oy;
+  }
+  function diamondPoints(cx, cy, r) {
+    return cx + ',' + (cy - r) + ' ' + (cx + r) + ',' + cy + ' ' + cx + ',' + (cy + r) + ' ' + (cx - r) + ',' + cy;
+  }
+  function renderChart(result) {
+    var wrap = byId('chart');
+    clear(wrap);
+    var models = (result.models || []).filter(function (m) {
+      return m && isFinite(m.cost) && m.cost > 0 && isFinite(m.intelligence);
+    });
+    var frontier = (result.frontier || []).filter(function (m) {
+      return m && isFinite(m.cost) && m.cost > 0 && isFinite(m.intelligence);
+    });
+    if (!models.length) return;
+
+    var W = 920, H = 540;
+    var margin = { top: 26, right: 30, bottom: 74, left: 70 };
+    var plotW = W - margin.left - margin.right;
+    var plotH = H - margin.top - margin.bottom;
+    var plotRight = margin.left + plotW;
+    var plotBottom = margin.top + plotH;
+
+    var minCost = Infinity, maxCost = -Infinity, minInt = Infinity, maxInt = -Infinity;
+    models.forEach(function (m) {
+      if (m.cost < minCost) minCost = m.cost;
+      if (m.cost > maxCost) maxCost = m.cost;
+      if (m.intelligence < minInt) minInt = m.intelligence;
+      if (m.intelligence > maxInt) maxInt = m.intelligence;
+    });
+    var logMinAll = Math.log(minCost), logMaxAll = Math.log(maxCost);
+    var logRange = logMaxAll - logMinAll;
+    if (!(logRange > 0)) logRange = 1;
+    var domLogMin = logMinAll - logRange * 0.12;
+    var domLogMax = logMaxAll + logRange * 0.12;
+    var domMin = Math.exp(domLogMin), domMax = Math.exp(domLogMax);
+
+    function xFor(cost) {
+      return margin.left + ((Math.log(cost) - domLogMin) / (domLogMax - domLogMin)) * plotW;
+    }
+    var yMin = Math.max(0, Math.floor((minInt - 4) / 5) * 5);
+    var yMax = Math.ceil((maxInt + 3) / 5) * 5;
+    var rawStep = (yMax - yMin) / 5;
+    var steps = [1, 2, 5, 10, 20];
+    var step = steps[steps.length - 1];
+    for (var si = 0; si < steps.length; si++) { if (steps[si] >= rawStep) { step = steps[si]; break; } }
+    yMin = Math.floor(yMin / step) * step;
+    yMax = Math.ceil(yMax / step) * step;
+    if (yMax <= yMin) yMax = yMin + step;
+    function yFor(v) {
+      return margin.top + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+    }
+
+    var xticks = TICK_CANDIDATES.filter(function (t) { return t >= domMin && t <= domMax; });
+    if (!xticks.length) xticks = [minCost, maxCost];
+
+    var cheapest = result.summary && result.summary.cheapest;
+    var quality = result.summary && result.summary.quality_pick;
+    var ariaLabel = 'Pareto chart: effective cost per AA task (log scale) versus AA Intelligence Index for ' +
+      models.length + ' models. Frontier has ' + frontier.length + ' models.' +
+      (cheapest ? ' Cheapest is ' + cheapest.name + ' at ' + fmtCost(cheapest.cost) + ' per task.' : '') +
+      (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '');
+
+    var svg = svgEl('svg', {
+      'viewBox': '0 0 ' + W + ' ' + H,
+      'role': 'img',
+      'aria-label': ariaLabel,
+      'preserveAspectRatio': 'xMidYMid meet'
+    });
+    var desc = svgEl('desc', null, ariaLabel);
+    svg.appendChild(desc);
+
+    // Plot background + grid
+    svg.appendChild(svgEl('rect', { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: '#ffffff', stroke: '#cbd5e1', 'stroke-width': 1 }));
+    xticks.forEach(function (t) {
+      var x = xFor(t);
+      svg.appendChild(svgEl('line', { x1: x, y1: margin.top, x2: x, y2: plotBottom, stroke: '#e2e8f0', 'stroke-width': 1, 'stroke-dasharray': '3 4' }));
+      var lbl = svgEl('text', { x: x, y: plotBottom + 20, 'text-anchor': 'middle', 'font-size': 12, fill: '#475569' }, fmtTick(t));
+      svg.appendChild(lbl);
+    });
+    for (var yv = yMin; yv <= yMax + 1e-9; yv += step) {
+      var y = yFor(yv);
+      svg.appendChild(svgEl('line', { x1: margin.left, y1: y, x2: plotRight, y2: y, stroke: '#e2e8f0', 'stroke-width': 1 }));
+      svg.appendChild(svgEl('text', { x: margin.left - 10, y: y + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#475569' }, String(Math.round(yv))));
+    }
+
+    // Axis titles
+    svg.appendChild(svgEl('text', {
+      x: margin.left + plotW / 2, y: H - 14, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155'
+    }, 'Effective cost per AA task (USD, log scale)'));
+    svg.appendChild(svgEl('text', {
+      x: 18, y: margin.top + plotH / 2, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155',
+      transform: 'rotate(-90 18 ' + (margin.top + plotH / 2) + ')'
+    }, 'AA Intelligence Index (higher is better)'));
+
+    function tooltip(row) {
+      return row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
+        '\nEffective ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence) +
+        '\nHorizon allowance ' + fmtMoney(row.allowance_usd, 2) + ' (' + humanCap(row.binding_cap) + ')' +
+        '\n' + (row.allowance_source || '');
+    }
+    function drawPoint(row, isFrontier) {
+      var cx = xFor(row.cost), cy = yFor(row.intelligence);
+      var color = providerColor(row.provider);
+      var g = svgEl('g', {});
+      var title = svgEl('title', null, tooltip(row));
+      g.appendChild(title);
+      if (isFrontier) {
+        g.appendChild(svgEl('circle', { cx: cx, cy: cy, r: 12, fill: 'none', stroke: AMBER, 'stroke-width': 2.5, opacity: 0.95 }));
+      }
+      var attrs = {
+        fill: color,
+        stroke: isFrontier ? '#ffffff' : 'none',
+        'stroke-width': isFrontier ? 1.8 : 0,
+        opacity: isFrontier ? 1 : 0.65
+      };
+      if (row.provider === 'openai') {
+        var r = isFrontier ? 7.5 : 5;
+        var p = svgEl('polygon', { points: diamondPoints(cx, cy, r) });
+        for (var k in attrs) p.setAttribute(k, attrs[k]);
+        g.appendChild(p);
+      } else {
+        var c = svgEl('circle', { cx: cx, cy: cy, r: isFrontier ? 6.5 : 4.5 });
+        for (var k2 in attrs) c.setAttribute(k2, attrs[k2]);
+        g.appendChild(c);
+      }
+      svg.appendChild(g);
+      return { x: cx, y: cy };
+    }
+
+    // Non-frontier first, then staircase, then frontier points on top
+    var frontierIds = {};
+    frontier.forEach(function (row) { frontierIds[row.model_id] = true; });
+    models.forEach(function (row) {
+      if (!frontierIds[row.model_id]) drawPoint(row, false);
+    });
+
+    var frontierPts = frontier.map(function (row) { return { row: row, x: xFor(row.cost), y: yFor(row.intelligence) }; });
+    if (frontierPts.length > 1) {
+      var d = 'M ' + frontierPts[0].x.toFixed(1) + ' ' + frontierPts[0].y.toFixed(1);
+      for (var i = 1; i < frontierPts.length; i++) {
+        d += ' L ' + frontierPts[i].x.toFixed(1) + ' ' + frontierPts[i - 1].y.toFixed(1);
+        d += ' L ' + frontierPts[i].x.toFixed(1) + ' ' + frontierPts[i].y.toFixed(1);
+      }
+      svg.appendChild(svgEl('path', {
+        d: d, fill: 'none', stroke: AMBER, 'stroke-width': 2.5, 'stroke-dasharray': '6 4', 'stroke-linejoin': 'round'
+      }));
+    }
+    frontier.forEach(function (row) { drawPoint(row, true); });
+
+    // Frontier labels: place rightmost points first with more candidate slots and
+    // generous width estimates so the crowded high-cost/quality corner stays legible.
+    var placed = [];
+    var offsets = [];
+    [14, 28, 44, 62].forEach(function (dx) {
+      [-14, -34, -54, 18, 38, 58].forEach(function (dy) {
+        offsets.push({ dx: dx, dy: dy, anchor: 'start' });
+        offsets.push({ dx: -dx, dy: dy, anchor: 'end' });
+      });
+    });
+    [-22, -44, -66, 26, 48, 70].forEach(function (dy) {
+      offsets.push({ dx: 0, dy: dy, anchor: 'middle' });
+    });
+    var layoutPts = frontierPts.slice().sort(function (a, b) { return b.x - a.x; });
+    layoutPts.forEach(function (pt) {
+      var label = pt.row.name + ' ' + fmtCost(pt.row.cost) + '/task';
+      var w = label.length * 7.4 + 16;
+      var h = 20;
+      var best = null;
+      offsets.forEach(function (off) {
+        var tx = pt.x + off.dx;
+        var ty = pt.y + off.dy;
+        var bx = off.anchor === 'end' ? tx - w : (off.anchor === 'middle' ? tx - w / 2 : tx);
+        var by = ty - h + 4;
+        // Clamp inside plot
+        var cx = Math.max(margin.left + 3, Math.min(bx, plotRight - w - 3));
+        var cyBox = Math.max(margin.top + 3, Math.min(by, plotBottom - h - 3));
+        // Re-derive text x from clamped box + anchor
+        var textX = off.anchor === 'end' ? cx + w : (off.anchor === 'middle' ? cx + w / 2 : cx);
+        var textY = cyBox + h - 5;
+        var box = { x: cx, y: cyBox, w: w, h: h };
+        // Overlap dominates; distance from the point breaks ties. Also lightly
+        // discourage covering frontier markers so leaders/labels stay clear.
+        var score = 0;
+        placed.forEach(function (p) { score += overlapArea(box, p) * 1000; });
+        frontierPts.forEach(function (other) {
+          var mb = { x: other.x - 10, y: other.y - 10, w: 20, h: 20 };
+          score += overlapArea(box, mb) * 4;
+        });
+        var dist = Math.abs(textX - pt.x) + Math.abs(textY - pt.y);
+        score += dist * 0.25;
+        if (!best || score < best.score) best = { score: score, box: box, textX: textX, textY: textY, anchor: off.anchor };
+      });
+      if (best) {
+        placed.push(best.box);
+        var needLeader = Math.abs(best.textX - pt.x) > 18 || Math.abs(best.textY - pt.y) > 20;
+        if (needLeader) {
+          var ex = Math.max(best.box.x, Math.min(pt.x, best.box.x + best.box.w));
+          var ey = Math.max(best.box.y, Math.min(pt.y, best.box.y + best.box.h));
+          svg.appendChild(svgEl('line', {
+            x1: pt.x, y1: pt.y, x2: ex, y2: ey, stroke: AMBER, 'stroke-width': 1.2, opacity: 0.8
+          }));
+        }
+        svg.appendChild(svgEl('rect', {
+          x: best.box.x, y: best.box.y, width: best.box.w, height: best.box.h,
+          rx: 4, ry: 4, fill: '#ffffff', opacity: 0.9, stroke: '#e2e8f0', 'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: best.textX, y: best.textY, 'text-anchor': best.anchor,
+          'font-size': 12, 'font-weight': 600, fill: '#1e293b'
+        }, label));
+      }
+    });
+
+    wrap.appendChild(svg);
+    var caption = byId('chartCaption');
+    if (caption) {
+      caption.textContent = result.models.length + ' models \u00b7 ' + frontier.length +
+        ' on the combined frontier (amber halo + staircase). ' +
+        'Points on the staircase are never beaten on both price and intelligence by another point to their lower-left/right.';
+    }
+  }
+
+  // ---------- Tables ----------
+  function badgeSpan(row) {
+    var b = el('span', badgeClass(row.provider), providerBadgeText(row));
+    return b;
+  }
+  function renderFrontierTable(result) {
+    var body = byId('frontierTableBody');
+    clear(body);
+    (result.frontier || []).forEach(function (row, idx) {
+      var tr = document.createElement('tr');
+      tr.appendChild(el('td', 'num', String(idx + 1)));
+      var modelCell = el('td', null);
+      modelCell.appendChild(el('span', 'model-name', row.name));
+      modelCell.appendChild(el('span', 'model-sub', row.model_id + (row.plan_name ? ' \u00b7 ' + row.plan_name : '')));
+      tr.appendChild(modelCell);
+      var provCell = el('td', null);
+      provCell.appendChild(badgeSpan(row));
+      tr.appendChild(provCell);
+      tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
+      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
+      tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
+      tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
+      tr.appendChild(el('td', null, humanCap(row.binding_cap)));
+      tr.appendChild(el('td', null, assumptionNote(row)));
+      body.appendChild(tr);
+    });
+    byId('frontierSection').hidden = false;
+  }
+  function renderAllTable(result) {
+    var body = byId('allTableBody');
+    clear(body);
+    var sorted = (result.models || []).slice().sort(function (a, b) {
+      return (a.cost - b.cost) || (b.intelligence - a.intelligence);
+    });
+    sorted.forEach(function (row) {
+      var tr = document.createElement('tr');
+      var markerCell = el('td', null);
+      if (row.on_frontier) {
+        var star = el('span', 'frontier-marker', '\u2605');
+        star.setAttribute('aria-label', 'On frontier'); star.setAttribute('role', 'img'); star.title = 'On frontier';
+        markerCell.appendChild(star);
+      } else {
+        markerCell.textContent = '';
+      }
+      tr.appendChild(markerCell);
+      var modelCell = el('td', null);
+      modelCell.appendChild(el('span', 'model-name', row.name));
+      modelCell.appendChild(el('span', 'model-sub', row.model_id));
+      tr.appendChild(modelCell);
+      var provCell = el('td', null);
+      provCell.appendChild(badgeSpan(row));
+      tr.appendChild(provCell);
+      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
+      tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
+      tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
+      tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
+      tr.appendChild(el('td', null, humanCap(row.binding_cap)));
+      tr.appendChild(el('td', null, row.allowance_source || '—'));
+      body.appendChild(tr);
+    });
+    var summary = byId('allModelsSummary');
+    if (summary) summary.textContent = 'All ' + sorted.length + ' models';
+  }
+
+  // ---------- Render orchestration ----------
+  function render() {
+    if (!snapshot || !catalog) return;
+    var loading = byId('loadingText');
+    if (loading) loading.hidden = true;
+    syncUrl();
+
+    var collected = collectSubscriptions();
+    var empty = byId('emptyState');
+    if (collected.weeklyError) {
+      showError(collected.weeklyError);
+      return;
+    }
+    showError('');
+
+    if (!collected.subscriptions.length) {
+      hideResultsSections();
+      if (empty) empty.hidden = false;
+      return;
+    }
+    if (empty) empty.hidden = true;
+
+    var result;
+    try {
+      result = window.ParetoCore.rankModels(snapshot, {
+        subscriptions: collected.subscriptions,
+        horizon: selectedHorizon()
+      });
+    } catch (err) {
+      hideResultsSections();
+      showError(err && err.message ? err.message : String(err));
+      return;
+    }
+    try {
+      renderRecommendation(result);
+      renderChart(result);
+      byId('chartSection').hidden = false;
+      renderFrontierTable(result);
+      renderAllTable(result);
+    } catch (err2) {
+      showError(err2 && err2.message ? err2.message : String(err2));
+      return;
+    }
+    // Horizon hint reflects core label
+    var hint = byId('horizonHint');
+    if (hint && result.horizon) {
+      hint.textContent = 'Horizon: ' + result.horizon.label + ' (' + result.horizon.days + ' days). Costs are spread over the allowance available in this horizon.';
+    }
+    var fetched = byId('snapshotFetched');
+    var fetchedAt = (result.snapshot && result.snapshot.fetched_at) || snapshot.fetched_at;
+    if (fetched && fetchedAt) fetched.textContent = String(fetchedAt);
+  }
+
+  // ---------- Init ----------
+  function init() {
+    var horizonRadios = document.querySelectorAll('input[name="horizon"]');
+    Array.prototype.forEach.call(horizonRadios, function (radio) {
+      radio.addEventListener('change', render);
+    });
+    var copyBtn = byId('copyLinkBtn');
+    if (copyBtn) copyBtn.addEventListener('click', onCopyClick);
+
+    if (!window.ParetoCore) {
+      showError('ParetoCore failed to load (core.js).');
+      var lt = byId('loadingText');
+      if (lt) lt.textContent = 'Could not load the ranking core.';
+      return;
+    }
+    if (!window.fetch) {
+      showError('Fetch is not available in this browser.');
+      return;
+    }
+    fetch('./snapshot.json').then(function (resp) {
+      if (!resp.ok) throw new Error('Snapshot request failed (HTTP ' + resp.status + ').');
+      return resp.json();
+    }).then(function (data) {
+      snapshot = data;
+      catalog = window.ParetoCore.subscriptionCatalog(snapshot);
+      providers = catalog.providers || [];
+      var params = parseParams();
+      buildControls(params);
+      var fetched = byId('snapshotFetched');
+      if (fetched && snapshot.fetched_at) fetched.textContent = String(snapshot.fetched_at);
+      render();
+    }).catch(function (err) {
+      var lt2 = byId('loadingText');
+      if (lt2) lt2.textContent = 'Could not load the model snapshot.';
+      showError(err && err.message ? err.message : 'Failed to load snapshot.json.');
+      hideResultsSections();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

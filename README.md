@@ -1,0 +1,267 @@
+# ParetoFront
+
+Subscription-aware model choice for LLM subscriptions: given the plans you
+already pay for, and a time horizon, rank models by **effective cost per
+task** against **Artificial Analysis Intelligence Index**, and show the
+combined Pareto frontier.
+
+Live: <https://paretofront.net>
+
+ParetoFront does not sell inference. It answers: *for the subscription bundle
+I already have, which models give the most intelligence per effective dollar
+over the next 5 hours / week / month / quarter / year?*
+
+## How it works
+
+1. A static snapshot (`site/snapshot.json`, schema version 1) is built from
+   live sources (see [Snapshot provenance](#snapshot-provenance)).
+2. `site/core.js` (`ParetoCore`) derives, per model and per subscription:
+   - the subscription fee prorated to the horizon,
+   - the usable allowance over that horizon (see [Formulas](#formulas-and-assumptions)),
+   - effective cost = `horizon_fee * aa_cost_per_task / horizon_allowance`.
+3. Models are sorted by effective cost; a model is on the frontier if no
+   cheaper model has >= its intelligence. The summary also reports the
+   cheapest frontier model, a sweet-spot pick, and the highest-intelligence
+   (quality) pick.
+4. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
+   pass `usage_state.used_allowance_usd` (allowance already spent, per
+   `model_id`) and `planned_tasks` (`model_id`, `count`, optional `label`).
+   It returns remaining allowance per model, `remaining_cost_per_task`,
+   whether planned tasks fit, and the frontier recomputed on what is left.
+   Exhausted models drop out of the remaining frontier.
+
+Providers and plans in the catalog:
+
+| Provider | Plan id | Price | Allowance basis |
+| --- | --- | --- | --- |
+| `opencode-go` (OpenCode Go) | `go` | $10/mo | Per-model monthly allowance from the Go models endpoint |
+| `opencode-go` | `go-plus` | $40/mo | Per-model monthly allowance, plan-specific |
+| `opencode-go` | `go-teams` | $20/member/mo | Per-model monthly allowance, plan-specific |
+| `openai` (ChatGPT / Codex Pro) | `pro-100` | $100/mo | Unpublished dollar allowance — assumed 1:1 (below) |
+| `openai` | `pro-200` | $200/mo (default assumption) | Unpublished dollar allowance — assumed 1:1 (below) |
+| `openai` | `pro-500` | $500/mo | Unpublished dollar allowance — assumed 1:1 (below) |
+
+One subscription per provider per request. Default bundle (when none is
+given): OpenCode Go `go` + Codex Pro `pro-200`, horizon `week`.
+
+## Formulas and assumptions
+
+Horizons: `5h`, `week`, `month`, `quarter`, `year`, or `{"days": N}`.
+A month is `7 * 52/12 = 30.333` days; a week is 7 days.
+
+```
+horizon_fee_usd = monthly_usd * horizon_days / (7 * 52/12)
+effective_cost_per_task = horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd
+```
+
+- **OpenCode Go allowance** over the horizon is the minimum of the scaled
+  caps, with at least one window per cap:
+  - 5-hour cap: `20% of monthly allowance * max(1, days / (5/24))`
+  - weekly cap: `50% of monthly allowance * max(1, days / 7)`
+  - monthly cap: `100% of monthly allowance * max(1, days / 30.333)`
+  - The binding cap is returned as `binding_cap` (`5h` / `weekly` / `monthly`).
+- **Codex Pro allowance** is unpublished. Default assumption: weekly
+  allowance = weekly fee at 1:1 value, so effective cost = the AA list
+  cost/task. Pass `weekly_allowance_usd` on the subscription to model a
+  known allowance; it scales as `weekly_allowance_usd * days / 7`
+  (`binding_cap: weekly_allowance_override` vs the default `assumed_1:1`).
+
+Caveats:
+
+- AA Intelligence Index and cost/task are **benchmark estimates, not an
+  actual bill**. Your real usage mix, caching, retries, and agent behaviour
+  will differ; effective cost is a comparison metric, not a prediction of
+  your invoice (there is no per-token invoice for a flat subscription).
+- Go allowances use the published per-model monthly_usage caps; actual
+  enforcement (windows, resets, plan sharing) is the provider's.
+- Codex Pro results depend entirely on the 1:1 assumption unless you
+  supply `weekly_allowance_usd`. Treat Codex-vs-Go gaps under that
+  assumption as indicative only.
+- The frontier is only as good as the snapshot (next section).
+
+## Snapshot provenance
+
+`scripts/build_snapshot.py` fetches, at build time only:
+
+- OpenCode Go models + per-model monthly usage:
+  `https://opencode.ai/inference/go/v1/models`
+- Artificial Analysis Intelligence Index + list-price cost/task per model
+  page: `https://artificialanalysis.ai/models/<slug>`
+- Codex pricing (plan prices): `https://chatgpt.com/codex/pricing`
+
+Output `site/snapshot.json` records `sources`, `assumptions`, `defaults`,
+`catalog`, `fetched_at` (UTC, `Z` suffix), and `skipped` models with reasons.
+The current snapshot (fetched 2026-12-17) has 34 models: 24 OpenCode Go +
+10 OpenAI. Requests never scrape live sites; re-run the snapshot build to
+refresh prices. Models without AA data, non-chat Go models, and models
+without a monthly allowance are skipped.
+
+## Local development
+
+Requires Python 3 (stdlib only for the builder) and [just](https://just.systems).
+
+```sh
+just --list          # show recipes
+just test            # python3 -m pytest -q
+just serve           # static site at http://localhost:8080 (site/)
+just snapshot        # rebuild site/snapshot.json from live sources (network)
+just build-worker    # generate dist/worker.js from site/ + snapshot
+just build           # alias for build-worker (no network)
+just refresh         # snapshot + build-worker
+just deploy          # deploy to Cloudflare (see below)
+```
+
+Or without just, the same commands are plain `python3 …` invocations
+(see the `Justfile`).
+
+Browser core-logic harness (no build step): serve the repo root
+(`python3 -m http.server 8080 --directory .`) and open
+`http://localhost:8080/tests/test_core.html`; it loads `../site/core.js` and
+writes PASS/FAIL into the DOM.
+
+## HTTP API
+
+Base URL: `https://paretofront.net`
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/health` | Liveness check |
+| `GET /api/v1/catalog` | Providers, plans, horizons, assumptions |
+| `GET /api/v1/snapshot` | The static snapshot JSON |
+| `POST /api/v1/rank` | Rank models for a subscription bundle + horizon |
+| `POST /api/v1/plan` | Rank remaining allowance after usage/planned tasks |
+| `POST /mcp` | Remote MCP server (tools below) |
+
+The Worker also serves the static site.
+
+### Rank
+
+```sh
+curl -s https://paretofront.net/api/v1/rank \
+  -H 'content-type: application/json' \
+  -d '{
+    "horizon": "week",
+    "subscriptions": [
+      {"provider": "opencode-go", "plan": "go"},
+      {"provider": "openai", "plan": "pro-200"}
+    ]
+  }'
+```
+
+Response: `horizon`, `subscriptions`, `models` (sorted by effective
+`cost`, each with `intelligence`, `aa_list_cost_per_task`, `allowance_usd`,
+`binding_cap`, `on_frontier`), `frontier`, and `summary`
+(`total_monthly_usd`, `total_horizon_fee_usd`, `cheapest`, `sweet_spot`,
+`quality_pick`).
+
+### Plan over time
+
+For a long-running agent, pass what you have already spent and what you
+intend to run over the horizon:
+
+```sh
+curl -s https://paretofront.net/api/v1/plan \
+  -H 'content-type: application/json' \
+  -d '{
+    "horizon": "month",
+    "as_of": "2026-12-17T00:00:00Z",
+    "subscriptions": [
+      {"provider": "opencode-go", "plan": "go-plus"},
+      {"provider": "openai", "plan": "pro-200", "weekly_allowance_usd": 120}
+    ],
+    "usage_state": {
+      "used_allowance_usd": {"opencode-go/deepseek-v4.1-flash": 80}
+    },
+    "planned_tasks": [
+      {"label": "nightly eval", "model_id": "opencode-go/deepseek-v4.1-flash", "count": 200},
+      {"label": "long agent run", "model_id": "openai/gpt-6-1-sol", "count": 50}
+    ]
+  }'
+```
+
+Response adds `planned_tasks` results (`ok`, `required_allowance_usd`,
+`shortfall_allowance_usd`, `remaining_allowance_after_usd`),
+`planned_tasks_ok`, per-model `used_allowance_usd` /
+`remaining_allowance_usd` / `remaining_equivalent_tasks` /
+`remaining_cost_per_task` / `exhausted`, and the frontier recomputed on
+remaining allowance. Unknown `model_id`s in `usage_state` or
+`planned_tasks` are an error.
+
+`monthly_usd` may override a plan's catalog price per subscription
+(e.g. a negotiated or per-member total).
+
+## MCP
+
+Remote MCP endpoint: `https://paretofront.net/mcp`
+(`POST /mcp`). Tools:
+
+| Tool | Arguments | Mirrors |
+| --- | --- | --- |
+| `subscription_catalog` | — | `GET /api/v1/catalog` |
+| `rank_models` | `subscriptions`, `horizon` | `POST /api/v1/rank` |
+| `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "paretofront": {"url": "https://paretofront.net/mcp"}
+  }
+}
+```
+
+## Deployment
+
+1. Refresh the snapshot (needs network):
+
+   ```sh
+   python3 scripts/build_snapshot.py --output site/snapshot.json
+   # or: just refresh
+   ```
+
+2. Generate the Worker bundle `dist/worker.js` from `site/` + snapshot:
+
+   ```sh
+   python3 scripts/build_worker.py
+   # or: just build
+   ```
+
+3. Provide Cloudflare credentials in `~/.config/paretofront/cloudflare.env`
+   (not committed):
+
+   ```sh
+   CLOUDFLARE_API_TOKEN=…
+   CLOUDFLARE_ACCOUNT_ID=…
+   ```
+
+4. Deploy:
+
+   ```sh
+   just deploy   # python3 scripts/deploy_cloudflare.py
+   ```
+
+   The deploy reads the env file above and uploads `dist/worker.js` as the
+   `paretofront.net` Worker, which serves both the static site and the API.
+
+## Repo layout
+
+```
+site/
+  snapshot.json   generated model snapshot (schema v1)
+  core.js         ParetoCore: rankModels / planUsage / subscriptionCatalog
+  index.html      static site (served by the Worker)
+  styles.css
+  app.js
+scripts/
+  build_snapshot.py    fetch Go + AA sources -> site/snapshot.json
+  build_worker.py      site/ + snapshot -> dist/worker.js
+  deploy_cloudflare.py upload dist/worker.js via Cloudflare API
+worker/
+  worker.js       Worker source template inputs (API + MCP + static)
+tests/
+  test_snapshot.py   pytest: snapshot builder + committed snapshot sanity
+  test_core.html     browser harness for site/core.js
+dist/             generated Worker bundle (gitignored)
+Justfile          task recipes (just)
+```

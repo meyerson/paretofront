@@ -1,0 +1,306 @@
+"""Tests for scripts/build_snapshot.py and the committed snapshot.
+
+Stdlib + pytest only, no network: build_snapshot is exercised as a pure
+function over small fixtures.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILDER_PATH = ROOT / "scripts" / "build_snapshot.py"
+SNAPSHOT_PATH = ROOT / "site" / "snapshot.json"
+
+
+def _load_builder():
+    spec = importlib.util.spec_from_file_location("build_snapshot", BUILDER_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+build_snapshot_mod = _load_builder()
+
+FETCHED_AT = "2026-01-01T00:00:00Z"
+
+
+def _aa_row_parsed(name="Fixture Model", intelligence=40.0, cost=0.5, **extra):
+    row = {
+        "aa_slug": None,
+        "aa_name": name,
+        "intelligence": intelligence,
+        "aa_cost_per_task": cost,
+    }
+    row.update(extra)
+    return row
+
+
+def _fixtures():
+    go_payload = {
+        "data": [
+            {
+                "id": "deepseek-v4.1-flash",
+                "type": "chat",
+                "name": "DeepSeek V4.1 Flash Fixture",
+                "release_date": "2026-01-01",
+                "go": {
+                    "monthly_usage": {
+                        "go": 100,
+                        "go-plus": 200,
+                        "go-teams": 105,
+                        "ignored-plan": 999,
+                    }
+                },
+                "cost": {"text": {"input": {"price": 0.15}, "output": {"price": 0.6}}},
+                "limit": {"context": 1000000, "output": 384000},
+            },
+            # Non-chat model: must be skipped even though it is in GO_AA_MAP.
+            {
+                "id": "glm-5.3",
+                "type": "embedding",
+                "name": "GLM Embedding (not chat)",
+                "go": {"monthly_usage": {"go": 200}},
+            },
+            # Chat model with no AA data: must be skipped and reported.
+            {
+                "id": "minimax-m3",
+                "type": "chat",
+                "name": "MiniMax M3 (no AA)",
+                "go": {"monthly_usage": {"go": 60}},
+            },
+            # Chat model not in GO_AA_MAP: must be skipped silently.
+            {
+                "id": "not-a-mapped-model",
+                "type": "chat",
+                "name": "Unmapped",
+                "go": {"monthly_usage": {"go": 10}},
+            },
+            # Chat model in the map but without monthly allowance: skipped.
+            {
+                "id": "qwen4-max",
+                "type": "chat",
+                "name": "Qwen4 Max (no allowance)",
+                "go": {"monthly_usage": {}},
+            },
+        ]
+    }
+    aa_by_slug = {
+        "deepseek-v4-1-flash": _aa_row_parsed(
+            name="DeepSeek V4.1 Flash (Max)",
+            intelligence=40.64,
+            cost=0.857478,
+            aa_input_price_per_m=0.3,
+        ),
+        "glm-5-3": _aa_row_parsed(name="GLM-5.3 (Max)", intelligence=31.55, cost=5.009265),
+        "minimax-m3": None,
+        "qwen4-max": _aa_row_parsed(name="Qwen4 Max", intelligence=42.79, cost=3.268133),
+        # One OpenAI model with data; the other OPENAI_MODELS entries are
+        # absent and must land in `skipped`.
+        "gpt-6-3-astra": _aa_row_parsed(
+            name="GPT-6.3 Astra (Max)", intelligence=64.03, cost=6.130936
+        ),
+    }
+    return go_payload, aa_by_slug
+
+
+def test_build_snapshot_maps_go_chat_model_with_allowances_and_prices():
+    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+
+    go_models = [m for m in snapshot["models"] if m["provider"] == "opencode-go"]
+    assert len(go_models) == 1
+    model = go_models[0]
+    assert model["model_id"] == "opencode-go/deepseek-v4.1-flash"
+    assert model["source_id"] == "deepseek-v4.1-flash"
+    assert model["name"] == "DeepSeek V4.1 Flash Fixture"
+    assert model["aa_slug"] == "deepseek-v4-1-flash"
+    assert model["aa_name"] == "DeepSeek V4.1 Flash (Max)"
+    assert model["intelligence"] == 40.64
+    assert model["aa_cost_per_task"] == 0.857478
+    # Only known plan keys survive, values coerced to float.
+    assert model["monthly_allowances"] == {"go": 100.0, "go-plus": 200.0, "go-teams": 105.0}
+    assert model["input_price_per_m"] == 0.15
+    assert model["output_price_per_m"] == 0.6
+    assert model["context_tokens"] == 1000000
+    assert model["max_output_tokens"] == 384000
+    assert model["release_date"] == "2026-01-01"
+    assert model["aa_input_price_per_m"] == 0.3
+
+
+def test_build_snapshot_skips_non_chat_missing_aa_unmapped_and_no_allowance():
+    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+
+    ids = {m["model_id"] for m in snapshot["models"]}
+    assert "opencode-go/glm-5.3" not in ids  # non-chat
+    assert "opencode-go/minimax-m3" not in ids  # no AA data
+    assert "opencode-go/not-a-mapped-model" not in ids  # not in GO_AA_MAP
+    assert "opencode-go/qwen4-max" not in ids  # no monthly allowance
+
+    skipped = {(s["model"], s["reason"]) for s in snapshot["skipped"]}
+    assert ("opencode-go/minimax-m3", "no AA intelligence/cost data") in skipped
+    # Non-chat / unmapped / no-allowance models are skipped without a record.
+    assert not any("glm-5.3" in model for model, _ in skipped)
+    assert not any("not-a-mapped-model" in model for model, _ in skipped)
+    assert not any("qwen4-max" in model for model, _ in skipped)
+
+
+def test_build_snapshot_maps_openai_models():
+    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+
+    openai_models = [m for m in snapshot["models"] if m["provider"] == "openai"]
+    assert len(openai_models) == 1
+    model = openai_models[0]
+    assert model["model_id"] == "openai/gpt-6-3-astra"
+    assert model["source_id"] == "gpt-6-3-astra"
+    assert model["name"] == "GPT-6.3 Astra"
+    assert model["aa_slug"] == "gpt-6-3-astra"
+    assert model["intelligence"] == 64.03
+    assert model["aa_cost_per_task"] == 6.130936
+    assert "monthly_allowances" not in model
+
+    # Every other OPENAI_MODELS entry had no AA data and is reported skipped.
+    skipped_models = {s["model"] for s in snapshot["skipped"]}
+    assert "openai/gpt-6-astra" in skipped_models
+    assert len(skipped_models) >= len(build_snapshot_mod.OPENAI_MODELS) - 1
+
+
+def test_build_snapshot_envelope_schema_sources_assumptions_defaults_catalog():
+    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+
+    assert snapshot["schema_version"] == 1
+    assert snapshot["fetched_at"] == FETCHED_AT
+    assert snapshot["sources"]["opencode_go_models"] == build_snapshot_mod.GO_MODELS_URL
+    assert "artificialanalysis.ai" in snapshot["sources"]["artificial_analysis"]
+    assert snapshot["sources"]["openai_codex_pricing"] == build_snapshot_mod.CODEX_PRICING_URL
+    assert snapshot["assumptions"]["go_five_hour_cap_fraction"] == 0.2
+    assert snapshot["assumptions"]["go_weekly_cap_fraction"] == 0.5
+    assert snapshot["assumptions"]["go_monthly_cap_fraction"] == 1.0
+    assert snapshot["assumptions"]["days_per_month"] == 7 * (52 / 12)
+    assert "weekly_allowance_usd" in snapshot["assumptions"]["codex_pro_weekly_allowance"]
+    assert snapshot["defaults"]["horizon"] == "week"
+    assert snapshot["defaults"]["subscriptions"] == [
+        {"provider": "opencode-go", "plan": "go", "monthly_usd": 10},
+        {"provider": "openai", "plan": "pro-200", "monthly_usd": 200},
+    ]
+    providers = {p["id"]: p for p in snapshot["catalog"]["providers"]}
+    assert set(providers) == {"opencode-go", "openai"}
+    assert [p["id"] for p in providers["opencode-go"]["plans"]] == [
+        "go",
+        "go-plus",
+        "go-teams",
+    ]
+    assert [p["id"] for p in providers["openai"]["plans"]] == [
+        "pro-100",
+        "pro-200",
+        "pro-500",
+    ]
+    assert providers["opencode-go"]["plans"][2]["monthly_usd"] == 20
+
+
+def test_parse_aa_row_extracts_intelligence_cost_and_numeric_extras():
+    rows = [
+        {
+            "slug": "gpt-6-3-astra",
+            "name": "GPT-6.3 Astra (Max)",
+            "intelligenceIndex": 64.031,
+            "intelligenceIndexCostPerTask": {"cost": {"total": 6.1309364}},
+            "releaseDate": 1767225600,
+            "price1mInputTokens": 8,
+            "price1mOutputTokens": 40,
+            "cacheHitPrice": 0.4,
+        },
+        {"slug": "other-model", "name": "Other", "intelligenceIndex": 1,
+         "intelligenceIndexCostPerTask": {"cost": {"total": 1}}},
+    ]
+    parsed = build_snapshot_mod.parse_aa_row("gpt-6-3-astra", rows)
+    assert parsed == {
+        "aa_slug": "gpt-6-3-astra",
+        "aa_name": "GPT-6.3 Astra (Max)",
+        "intelligence": 64.03,
+        "aa_cost_per_task": 6.130936,
+        "aa_release_date": 1767225600,
+        "aa_input_price_per_m": 8,
+        "aa_output_price_per_m": 40,
+        "aa_cache_hit_price": 0.4,
+    }
+
+
+def test_parse_aa_row_returns_none_for_missing_or_incomplete_rows():
+    assert build_snapshot_mod.parse_aa_row("missing", [{"slug": "other"}]) is None
+    assert build_snapshot_mod.parse_aa_row(
+        "no-cost",
+        [{"slug": "no-cost", "intelligenceIndex": 10,
+          "intelligenceIndexCostPerTask": {"cost": {}}}],
+    ) is None
+    assert build_snapshot_mod.parse_aa_row(
+        "no-intelligence",
+        [{"slug": "no-intelligence",
+          "intelligenceIndexCostPerTask": {"cost": {"total": 1.0}}}],
+    ) is None
+
+
+def test_extract_initial_models_parses_synthetic_rsc_payload():
+    rows = [
+        {"slug": "gpt-6-3-astra", "name": "GPT-6.3 Astra (Max)",
+         "intelligenceIndex": 64.03,
+         "intelligenceIndexCostPerTask": {"cost": {"total": 6.130936}}},
+        {"slug": "other-model", "name": "Other [v2]", "intelligenceIndex": 10,
+         "intelligenceIndexCostPerTask": {"cost": {"total": 1.5}}},
+    ]
+    inner_text = json.dumps({"initialModels": rows})
+    html = (
+        "<html><script>self.__next_f.push([1,"
+        + json.dumps(inner_text)
+        + "])</script></html>"
+    )
+    extracted = build_snapshot_mod.extract_initial_models(html)
+    assert extracted == rows
+    # parse_aa_row composes with the extraction.
+    parsed = build_snapshot_mod.parse_aa_row("gpt-6-3-astra", extracted)
+    assert parsed is not None
+    assert parsed["intelligence"] == 64.03
+    assert parsed["aa_cost_per_task"] == 6.130936
+
+
+def test_extract_initial_models_empty_html_returns_empty_list():
+    assert build_snapshot_mod.extract_initial_models("<html></html>") == []
+    assert build_snapshot_mod.extract_initial_models("") == []
+
+
+def test_committed_snapshot_exists_and_has_expected_shape():
+    assert SNAPSHOT_PATH.exists(), f"missing committed snapshot: {SNAPSHOT_PATH}"
+    snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+
+    assert snapshot["schema_version"] == 1
+    fetched_at = snapshot["fetched_at"]
+    assert fetched_at.endswith("Z")
+    parsed_at = dt.datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+    assert parsed_at.tzinfo is not None
+
+    models = snapshot["models"]
+    # The snapshot fetched 2026-12-17 has 34 models; tolerate refresh drift
+    # but require a substantial catalogue from both providers.
+    assert len(models) >= 30
+    counts = {}
+    for model in models:
+        counts[model["provider"]] = counts.get(model["provider"], 0) + 1
+        assert isinstance(model["intelligence"], (int, float)) and model["intelligence"] > 0
+        assert isinstance(model["aa_cost_per_task"], (int, float))
+        assert model["aa_cost_per_task"] > 0
+        assert model["model_id"].startswith(model["provider"] + "/")
+    assert counts.get("opencode-go", 0) >= 20
+    assert counts.get("openai", 0) >= 5
+    assert sum(counts.values()) == len(models)
+
+    plan_ids = {
+        plan["id"]
+        for provider in snapshot["catalog"]["providers"]
+        for plan in provider["plans"]
+    }
+    assert {"go", "go-plus", "go-teams", "pro-100", "pro-200", "pro-500"} <= plan_ids
+    assert snapshot["sources"]
+    assert snapshot["assumptions"]
+    assert snapshot["defaults"]["subscriptions"]

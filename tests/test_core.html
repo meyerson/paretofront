@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ParetoCore browser harness</title>
+</head>
+<body>
+<h1>ParetoCore browser harness</h1>
+<p id="status">running…</p>
+<ul id="results"></ul>
+<script src="../site/core.js"></script>
+<script>
+(function () {
+  'use strict';
+  var resultsEl = document.getElementById('results');
+  var statusEl = document.getElementById('status');
+  var failures = 0;
+
+  function check(name, condition) {
+    var li = document.createElement('li');
+    li.textContent = (condition ? 'PASS: ' : 'FAIL: ') + name;
+    resultsEl.appendChild(li);
+    if (!condition) failures += 1;
+  }
+  function eq(a, b) { return Math.abs(a - b) < 1e-9; }
+
+  var snapshot = {
+    schema_version: 1,
+    fetched_at: '2026-01-01T00:00:00Z',
+    sources: { opencode_go_models: 'fixture' },
+    assumptions: { fixture: true },
+    defaults: {
+      subscriptions: [
+        { provider: 'opencode-go', plan: 'go', monthly_usd: 10 },
+        { provider: 'openai', plan: 'pro-200', monthly_usd: 200 }
+      ],
+      horizon: 'week'
+    },
+    catalog: {
+      providers: [
+        {
+          id: 'opencode-go', name: 'OpenCode Go',
+          plans: [
+            { id: 'go', name: 'Go', monthly_usd: 10, allowance_key: 'go' },
+            { id: 'go-plus', name: 'Go Plus', monthly_usd: 40, allowance_key: 'go-plus' },
+            { id: 'go-teams', name: 'Go Teams', monthly_usd: 20, allowance_key: 'go-teams' }
+          ]
+        },
+        {
+          id: 'openai', name: 'ChatGPT / Codex Pro',
+          plans: [
+            { id: 'pro-100', name: 'Codex Pro $100/mo', monthly_usd: 100 },
+            { id: 'pro-200', name: 'Codex Pro $200/mo', monthly_usd: 200 },
+            { id: 'pro-500', name: 'Codex Pro $500/mo', monthly_usd: 500 }
+          ]
+        }
+      ]
+    },
+    models: [
+      { provider: 'opencode-go', model_id: 'opencode-go/cheap', name: 'Cheap',
+        intelligence: 20, aa_cost_per_task: 0.1, monthly_allowances: { go: 100 } },
+      { provider: 'opencode-go', model_id: 'opencode-go/strong', name: 'Strong',
+        intelligence: 50, aa_cost_per_task: 1.0, monthly_allowances: { go: 100 } },
+      { provider: 'opencode-go', model_id: 'opencode-go/dominated', name: 'Dominated',
+        intelligence: 10, aa_cost_per_task: 5.0, monthly_allowances: { go: 100 } },
+      { provider: 'openai', model_id: 'openai/model', name: 'OpenAI Model',
+        intelligence: 60, aa_cost_per_task: 2.0 }
+    ]
+  };
+
+  check('ParetoCore exposed', typeof window.ParetoCore !== 'undefined');
+  if (typeof window.ParetoCore === 'undefined') {
+    statusEl.textContent = 'FAIL';
+    document.title = 'FAIL: ParetoCore missing';
+    return;
+  }
+
+  var ranked = ParetoCore.rankModels(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ]
+  });
+  var byId = {};
+  ranked.models.forEach(function (m) { byId[m.model_id] = m; });
+  var frontierIds = ranked.frontier.map(function (m) { return m.model_id; });
+
+  check('rank: cheap model is on frontier', frontierIds.indexOf('opencode-go/cheap') !== -1);
+  check('rank: strong model is on frontier', frontierIds.indexOf('opencode-go/strong') !== -1);
+  check('rank: openai model is on frontier', frontierIds.indexOf('openai/model') !== -1);
+  check('rank: dominated model is off frontier', byId['opencode-go/dominated'].on_frontier === false);
+  // Codex default 1:1 assumption: effective cost equals AA list cost.
+  check('rank: codex 1:1 default cost equals list cost', eq(byId['openai/model'].cost, 2.0));
+  check('rank: go weekly binding cap', byId['opencode-go/cheap'].binding_cap === 'weekly');
+  check('rank: summary counts models', ranked.summary.model_count === 4);
+  check('rank: horizon echoed', ranked.horizon.key === 'week' && eq(ranked.horizon.days, 7));
+
+  var planned = ParetoCore.planUsage(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    as_of: '2026-01-01T00:00:00Z',
+    usage_state: { used_allowance_usd: { 'opencode-go/cheap': 50 } },
+    planned_tasks: [
+      { label: 'fits', model_id: 'opencode-go/strong', count: 1 },
+      { label: 'exhausted', model_id: 'opencode-go/cheap', count: 1 }
+    ]
+  });
+  var plannedById = {};
+  planned.models.forEach(function (m) { plannedById[m.model_id] = m; });
+
+  check('plan: exhausted model flagged', plannedById['opencode-go/cheap'].exhausted === true);
+  check('plan: exhausted model has null remaining cost',
+    plannedById['opencode-go/cheap'].remaining_cost_per_task === null);
+  check('plan: fitting task ok', planned.planned_tasks[0].ok === true);
+  check('plan: exhausted task not ok', planned.planned_tasks[1].ok === false);
+  check('plan: overall not ok', planned.planned_tasks_ok === false);
+  check('plan: exhausted model off remaining frontier',
+    planned.frontier.every(function (m) { return m.model_id !== 'opencode-go/cheap'; }));
+
+  var catalog = ParetoCore.subscriptionCatalog(snapshot);
+  var horizonKeys = catalog.horizons.map(function (h) { return h.key; });
+  check('catalog: horizons include week', horizonKeys.indexOf('week') !== -1);
+  check('catalog: providers include both', catalog.providers.length === 2);
+
+  statusEl.textContent = failures === 0 ? 'PASS' : 'FAIL (' + failures + ' failures)';
+  document.title = statusEl.textContent + ': ParetoCore harness';
+}());
+</script>
+</body>
+</html>

@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParetoFront — pick models inside subscriptions you already pay for</title>
+<meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside the OpenCode Go and ChatGPT / Codex Pro subscriptions you already pay for.">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to results</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <div class="brand-block">
+      <p class="brand">ParetoFront</p>
+      <p class="tagline">Pick models inside subscriptions you already pay for — effective cost per task, not list price.</p>
+    </div>
+    <nav class="header-nav" aria-label="Page sections">
+      <a href="#chart">Chart</a>
+      <a href="#api">API &amp; MCP</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <!-- Controls -->
+  <section class="card controls" aria-labelledby="controls-heading">
+    <h2 id="controls-heading" class="visually-hidden">Controls</h2>
+
+    <div class="error-box" id="errorBox" role="alert" hidden>
+      <strong>Something went wrong.</strong>
+      <span id="errorText"></span>
+    </div>
+
+    <div id="providerCards" class="provider-cards" aria-label="Subscriptions">
+      <p class="muted">Loading subscription catalog…</p>
+    </div>
+
+    <div class="controls-row">
+      <fieldset class="horizon-fieldset">
+        <legend>Horizon</legend>
+        <div class="segmented" role="radiogroup" aria-label="Horizon">
+          <label class="seg">
+            <input type="radio" name="horizon" value="week" checked>
+            <span>Week</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="month">
+            <span>Month</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="quarter">
+            <span>Quarter</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="year">
+            <span>Year</span>
+          </label>
+        </div>
+        <p class="muted small" id="horizonHint">Costs are spread over the allowance available in this horizon.</p>
+      </fieldset>
+
+      <div class="copy-block">
+        <button type="button" id="copyLinkBtn" class="btn-primary">Copy share link</button>
+        <p class="muted small" id="copyStatus" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Results -->
+  <div id="resultsRoot">
+    <section aria-labelledby="recommendation-heading">
+      <h2 id="recommendation-heading" class="visually-hidden">Recommendation</h2>
+      <p id="loadingText" class="muted">Loading model snapshot…</p>
+
+      <div id="emptyState" class="card empty-state" hidden>
+        <h2>No subscription selected</h2>
+        <p>Tick at least one subscription above — OpenCode Go and/or ChatGPT / Codex Pro — and ParetoFront will rank every model your allowance can reach.</p>
+        <p class="muted">Nothing is sent anywhere: ranking runs entirely in your browser from a static snapshot.</p>
+      </div>
+
+      <div id="recommendation" hidden>
+        <p class="recommendation-sentence" id="recommendationSentence"></p>
+        <div class="pick-cards" id="pickCards"></div>
+      </div>
+    </section>
+
+    <section class="card chart-card" id="chartSection" hidden aria-labelledby="chart-heading">
+      <h2 id="chart-heading">Effective cost vs. intelligence</h2>
+      <p class="muted small">Each point is one model, priced by spreading its subscription fee over the allowance it can actually use in the selected horizon. Hover or focus a point for details.</p>
+
+      <div class="legend" aria-label="Chart legend">
+        <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> OpenCode Go model</span>
+        <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / Codex model</span>
+        <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Combined frontier (halo)</span>
+        <span class="legend-item"><span class="swatch sw-stair" aria-hidden="true"></span> Frontier staircase</span>
+      </div>
+
+      <!-- Visible anchor target for header/nav links -->
+      <div id="chart" class="chart-wrap" tabindex="-1"></div>
+      <p class="muted small" id="chartCaption"></p>
+    </section>
+
+    <section class="card" id="frontierSection" hidden aria-labelledby="frontier-heading">
+      <h2 id="frontier-heading">Frontier models</h2>
+      <p class="muted small">Effective cost assumes you use the available subscription allowance over the selected horizon; inside the allowance marginal cost is $0.</p>
+      <div class="table-scroll">
+        <table class="data-table" id="frontierTable">
+          <caption class="visually-hidden">Pareto frontier models, cheapest first</caption>
+          <thead>
+            <tr>
+              <th scope="col">Rank</th>
+              <th scope="col">Model</th>
+              <th scope="col">Provider</th>
+              <th scope="col">AA Index</th>
+              <th scope="col">Effective $/task</th>
+              <th scope="col">AA list $/task</th>
+              <th scope="col">Horizon allowance</th>
+              <th scope="col">Binding cap</th>
+              <th scope="col">Assumption note</th>
+            </tr>
+          </thead>
+          <tbody id="frontierTableBody"></tbody>
+        </table>
+      </div>
+
+      <details class="all-models" id="allModelsDetails">
+        <summary id="allModelsSummary">All models</summary>
+        <div class="table-scroll">
+          <table class="data-table" id="allTable">
+            <caption class="visually-hidden">All models ranked by effective cost per task</caption>
+            <thead>
+              <tr>
+                <th scope="col"><span class="visually-hidden">Frontier</span></th>
+                <th scope="col">Model</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Effective $/task</th>
+                <th scope="col">AA Index</th>
+                <th scope="col">AA list $/task</th>
+                <th scope="col">Horizon allowance</th>
+                <th scope="col">Binding cap</th>
+                <th scope="col">Allowance source</th>
+              </tr>
+            </thead>
+            <tbody id="allTableBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <!-- API / MCP -->
+  <section class="card" id="api" aria-labelledby="api-heading">
+    <h2 id="api-heading">Long-running agents: API &amp; MCP</h2>
+    <p>The same ranking runs headless for agents. Subscriptions are input context only — plans, never API keys or account
+      secrets — and the horizon is first-class: <code>week</code>, <code>month</code>, <code>quarter</code>,
+      <code>year</code>, or <code>{"days": N}</code>.</p>
+
+    <h3>Rank models</h3>
+    <pre><code>curl -s https://paretofront.net/api/v1/rank -H 'content-type: application/json' -d '{"horizon":"week"}'</code></pre>
+
+    <h3>Plan usage against remaining allowance</h3>
+    <pre><code>curl -s https://paretofront.net/api/v1/plan -H 'content-type: application/json' -d '{"horizon":"week","usage_state":{"used_allowance_usd":{"opencode-go/hy4-flash":7.5}},"planned_tasks":[{"model_id":"opencode-go/hy4-flash","count":100}]}'</code></pre>
+
+    <h3>Remote MCP</h3>
+    <p>Point an MCP client at <code>https://paretofront.net/mcp</code>. Tools:</p>
+    <ul>
+      <li><code>subscription_catalog</code> — providers, plans and defaults</li>
+      <li><code>rank_models</code> — frontier for a subscription bundle and horizon</li>
+      <li><code>plan_usage</code> — check planned tasks against remaining allowance</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <h2 class="visually-hidden">Caveats</h2>
+    <ul class="caveats">
+      <li>Snapshot fetched at <span id="snapshotFetched">—</span>; model data refreshes via the snapshot.</li>
+      <li>Artificial Analysis task costs are benchmark estimates, not actual bills.</li>
+      <li>Codex Pro’s weekly dollar allowance is unpublished — the 1:1 list-price assumption is the default, or set your known weekly allowance above.</li>
+      <li>Effective cost assumes you use the available subscription allowance over the selected horizon; inside the allowance marginal cost is $0.</li>
+    </ul>
+    <p class="muted small">Ranking runs locally in your browser from a static snapshot.</p>
+  </div>
+</footer>
+
+<script src="./core.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
