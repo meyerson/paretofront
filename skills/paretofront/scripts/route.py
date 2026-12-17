@@ -170,6 +170,28 @@ def strip_zero_usage_entries(usage_state: dict) -> dict:
     return stripped
 
 
+def filter_usage_state_to_subscriptions(usage_state: dict, subscriptions: list) -> dict:
+    """Return a copy with usage_state.subscriptions limited to the bundle.
+
+    The collector reports every provider with local evidence (e.g.
+    opencode/free), but the core rejects subscription keys outside the
+    requested bundle with HTTP 400. Dropping out-of-bundle entries
+    client-side keeps --route working with the default bundle.
+    """
+    filtered = dict(usage_state)
+    subs = filtered.get("subscriptions")
+    if isinstance(subs, dict):
+        allowed = {
+            f"{item.get('provider')}/{item.get('plan')}"
+            for item in subscriptions
+            if isinstance(item, dict) and item.get("provider") and item.get("plan")
+        }
+        filtered["subscriptions"] = {
+            key: value for key, value in subs.items() if key in allowed
+        }
+    return filtered
+
+
 def collect_usage_state() -> dict:
     collector = require_collector()
     extra_args = ["--windows"]
@@ -408,7 +430,9 @@ def main(argv: list[str] | None = None) -> int:
         "quality_floor": args.quality_floor,
         "task_units": args.task_units,
         "subscriptions": subscriptions,
-        "usage_state": strip_zero_usage_entries(usage_state),
+        "usage_state": filter_usage_state_to_subscriptions(
+            strip_zero_usage_entries(usage_state), subscriptions
+        ),
         "reserve_fraction": args.reserve_fraction,
     }
     result = post_route(payload)
