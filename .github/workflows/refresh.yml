@@ -95,15 +95,19 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import subprocess
           import time
-          import urllib.request
           from pathlib import Path
 
           want = json.loads(Path("site/snapshot.json").read_text())["fetched_at"]
           health = None
           for _attempt in range(12):
-              with urllib.request.urlopen("https://paretofront.net/api/v1/health", timeout=15) as response:
-                  health = json.load(response)
+              health = json.loads(
+                  subprocess.check_output(
+                      ["curl", "-fsS", "https://paretofront.net/api/v1/health"],
+                      timeout=20,
+                  )
+              )
               if health.get("fetched_at") == want:
                   print(f"live health matches snapshot {want}")
                   break
@@ -111,14 +115,18 @@ jobs:
           else:
               raise SystemExit(f"live health {health} does not match snapshot {want}")
 
-          request = urllib.request.Request(
-              "https://paretofront.net/api/v1/rank",
-              data=json.dumps({"horizon": "week"}).encode(),
-              headers={"Content-Type": "application/json"},
-              method="POST",
+          ranked = json.loads(
+              subprocess.check_output(
+                  [
+                      "curl", "-fsS",
+                      "-X", "POST",
+                      "-H", "content-type: application/json",
+                      "--data", json.dumps({"horizon": "week"}),
+                      "https://paretofront.net/api/v1/rank",
+                  ],
+                  timeout=20,
+              )
           )
-          with urllib.request.urlopen(request, timeout=15) as response:
-              ranked = json.load(response)
           models = ranked.get("models") or []
           frontier = ranked.get("frontier") or []
           print(f"live rank: {len(models)} models, {len(frontier)} on frontier")
