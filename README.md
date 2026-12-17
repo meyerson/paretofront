@@ -223,9 +223,10 @@ Example MCP client config:
   `Justfile`, or the workflow itself.
 
 Each run scrapes the live sources, validates `site/snapshot.json`, commits the
-refreshed snapshot back to `main`, rebuilds `dist/worker.js`, and uploads the
-Worker to Cloudflare. Pushes made by the workflow's `GITHUB_TOKEN` do not
-re-trigger the workflow.
+refreshed snapshot back to `main`, rebuilds `dist/worker.js`, uploads the
+Worker to Cloudflare, and smoke-tests the live `/api/v1/health` (must match
+the new snapshot's `fetched_at`) and `/api/v1/rank`. Pushes made by the
+workflow's `GITHUB_TOKEN` do not re-trigger the workflow.
 
 Cloudflare deployment requires two repository Actions secrets
 (Settings → Secrets and variables → Actions):
