@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-17T17:47:11Z",
+  "fetched_at": "2026-12-17T23:03:30Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -387,18 +387,41 @@
     },
     {
       "provider": "opencode",
+      "model_id": "opencode/nemotron-3.5-lightning-free",
+      "source_id": "nemotron-3.5-lightning-free",
+      "name": "Nemotron 3.5 Lightning Free",
+      "aa_slug": "nemotron-3-5-lightning",
+      "aa_name": "Nemotron 3.5 Lightning",
+      "intelligence": 6.0,
+      "aa_cost_per_task": 0.24,
+      "release_date": "2026-08-11",
+      "context_tokens": 262144,
+      "max_output_tokens": 262144,
+      "input_price_per_m": 0,
+      "output_price_per_m": 0,
+      "aa_id": "29976311-665a-4b2f-ac72-557c33e0758e",
+      "aa_creator": "NVIDIA",
+      "aa_release_date": "2026-08-11",
+      "aa_input_price_per_m": 0.06,
+      "aa_output_price_per_m": 0.2,
+      "aa_cache_hit_price": 0.035
+    },
+    {
+      "provider": "opencode",
       "model_id": "opencode/nemotron-3.5-super-vl-free",
       "source_id": "nemotron-3.5-super-vl-free",
       "name": "Nemotron 3.5 Super VL Free",
       "aa_slug": "nemotron-3-5-super-vl",
       "aa_name": "Nemotron 3.5 Super VL",
-      "intelligence": 13.62,
-      "aa_cost_per_task": 0.508822,
+      "intelligence": 14.0,
+      "aa_cost_per_task": 0.51,
       "release_date": "2026-10-15",
       "context_tokens": 1048576,
       "max_output_tokens": 131072,
       "input_price_per_m": 0,
       "output_price_per_m": 0,
+      "aa_id": "e2c0623e-c855-4a61-bb66-be1f1ed43234",
+      "aa_creator": "NVIDIA",
       "aa_release_date": "2026-10-15",
       "aa_input_price_per_m": 0.15,
       "aa_output_price_per_m": 0.5,
@@ -1064,10 +1087,6 @@
     },
     {
       "model": "opencode-go/deepseek-v4.1-flash-fast",
-      "reason": "no AA intelligence/cost data"
-    },
-    {
-      "model": "opencode/nemotron-3.5-lightning-free",
       "reason": "no AA intelligence/cost data"
     }
   ]
