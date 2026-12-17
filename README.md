@@ -35,6 +35,11 @@ over the next 5 hours / week / month / quarter / year?*
    It returns remaining allowance per model, `remaining_cost_per_task`,
    whether planned tasks fit, and the frontier recomputed on what is left.
    Exhausted models drop out of the remaining frontier.
+6. `ParetoCore.routeTask` turns the same math into a one-shot router: given
+   a `quality_floor`, a task estimate (`task_units` or `task_tokens`), and
+   `usage_state.used_allowance_usd`, it returns the cheapest feasible model
+   above the floor plus rejected alternatives and why. `scripts/usage_state.py`
+   builds `usage_state` from local OpenCode, Codex and Claude logs.
 
 Providers and plans in the catalog:
 
@@ -173,6 +178,7 @@ Base URL: `https://paretofront.net`
 | `GET /api/v1/snapshot` | The static snapshot JSON |
 | `POST /api/v1/rank` | Rank models for a subscription bundle + horizon |
 | `POST /api/v1/plan` | Rank remaining allowance after usage/planned tasks |
+| `POST /api/v1/route` | Pick the cheapest feasible model above a quality floor for one task |
 | `GET /math.html` | Math and uncertainty documentation page |
 | `POST /mcp` | Remote MCP server (tools below) |
 
@@ -236,6 +242,77 @@ remaining allowance. Unknown `model_id`s in `usage_state` or
 `monthly_usd` may override a plan's catalog price per subscription
 (e.g. a negotiated or per-member total).
 
+### Route one task
+
+Given a task description (echoed as a label; deterministic, no LLM call), a
+minimum AA Intelligence Index (`quality_floor`), and what you have already
+used, `routeTask` estimates the task's usage and picks the cheapest model
+that (a) meets the floor and (b) still has enough remaining allowance to
+cover it:
+
+```sh
+curl -s https://paretofront.net/api/v1/route \
+  -H 'content-type: application/json' \
+  -d '{
+    "horizon": "week",
+    "task": "fix failing parser tests",
+    "quality_floor": 40,
+    "task_units": 1,
+    "subscriptions": [
+      {"provider": "opencode-go", "plan": "go"},
+      {"provider": "openai", "plan": "pro-200"}
+    ],
+    "usage_state": {
+      "used_allowance_usd": {"opencode-go/deepseek-v4.1-flash": 4.2}
+    }
+  }'
+```
+
+- `task_units` (default `1`) scales the model's AA list cost per task:
+  estimated usage = `aa_cost_per_task * task_units`.
+- `task_tokens` (`{input_tokens, output_tokens, cache_read_tokens}`) instead
+  prices an explicit token estimate using the model's per-million token
+  prices in the snapshot (Go rows use `input_price_per_m`/`output_price_per_m`;
+  OpenAI rows use `aa_*` prices; cache-read price falls back to the input price).
+- Remaining allowance per model is `max(0, allowance_usd - used)` from the
+  same `usage_state` shape as `/api/v1/plan`. Feasible means not exhausted and
+  remaining allowance >= estimated usage. Effective task cost is
+  `subscription_fee_usd * estimated_usage_usd / remaining_allowance_usd`
+  (unmetered rows, if present, cost `$0`).
+- Response: `recommendation` (or `null`), ranked `feasible` list, `rejected`
+  list with `reason` (`below_quality_floor`, `exhausted`,
+  `insufficient_allowance`), `shortfall_allowance_usd`, and `summary`.
+  Ties go to higher intelligence, then name/provider. Invalid inputs or
+  unknown `usage_state` model ids fail with a clear error.
+
+### Build `usage_state` from local logs
+
+`scripts/usage_state.py` is a stdlib-only, read-only scanner for OpenCode
+(SQLite `session_message`), Codex (`sessions/**/rollout-*.jsonl`) and Claude
+(`projects/**/*.jsonl`) logs. It prices tokens with the snapshot and prints
+JSON whose `usage_state` can be posted directly:
+
+```sh
+python3 scripts/usage_state.py --days 7 --pretty > usage.json
+# or see one-shot output:
+python3 scripts/usage_state.py --days 7 | python3 -m json.tool | head
+```
+
+`--snapshot` defaults to `site/snapshot.json`; `--opencode-db`,
+`--codex-dir`, `--claude-dir`, `--sources opencode,codex,claude`, `--since`,
+`--until`, and `--days` override paths/windows. Missing sources are reported
+in `sources` without failing. Unmapped models (not present in the snapshot,
+e.g. OpenCode free models today) are listed per source under `unmapped` and
+excluded from `used_allowance_usd`.
+
+Pricing assumptions for the scanner: cache writes are billed at the input
+token price; Codex `input_tokens` are split into cached (`cached_input_tokens`
+→ cache-read price) and uncached input; if a snapshot row has no cache-read
+price it falls back to the input price and notes `input_fallback` in
+`price_notes`. `usage_state` contains whole-window spend, not
+provider-enforced rolling windows; pair it with the same horizon you pass to
+`/api/v1/route` or `/api/v1/plan`.
+
 ## MCP
 
 Remote MCP endpoint: `https://paretofront.net/mcp`
@@ -246,6 +323,7 @@ Remote MCP endpoint: `https://paretofront.net/mcp`
 | `subscription_catalog` | — | `GET /api/v1/catalog` |
 | `rank_models` | `subscriptions`, `horizon`, optional `uncertainty` | `POST /api/v1/rank` |
 | `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
+| `route_task` | `task`, `quality_floor`, `task_units` / `task_tokens`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/route` |
 
 Example MCP client config:
 
@@ -328,19 +406,21 @@ snapshot and warns that deployment was skipped.
 ```
 site/
   snapshot.json   generated model snapshot (schema v1)
-  core.js         ParetoCore: rankModels / planUsage / subscriptionCatalog (+ uncertainty)
+  core.js         ParetoCore: rankModels / planUsage / routeTask / subscriptionCatalog (+ uncertainty)
   index.html      static site (served by the Worker)
   math.html       math and uncertainty model documentation page
   styles.css
   app.js
 scripts/
   build_snapshot.py    fetch Go + AA sources -> site/snapshot.json
+  usage_state.py       scan local OpenCode/Codex/Claude logs -> usage_state JSON
   build_worker.py      site/ + snapshot -> dist/worker.js
   deploy_cloudflare.py upload dist/worker.js via Cloudflare API
 worker/
   worker.js       Worker source template inputs (API + MCP + static)
 tests/
   test_snapshot.py   pytest: snapshot builder + committed snapshot sanity
+  test_usage_state.py pytest: local usage scanner + window/pricing rules
   test_core.html     browser harness for site/core.js
 dist/             generated Worker bundle (gitignored)
 Justfile          task recipes (just)

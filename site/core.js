@@ -755,6 +755,278 @@
     };
   }
 
+  function numericPrice(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var number = Number(value);
+    return isFinite(number) ? number : null;
+  }
+
+  function firstPrice(values) {
+    for (var i = 0; i < values.length; i++) {
+      var price = numericPrice(values[i]);
+      if (price !== null) return price;
+    }
+    return null;
+  }
+
+  function routeTask(snapshot, options) {
+    options = options || {};
+    if (typeof options !== 'object' || Array.isArray(options)) fail('route options must be an object');
+
+    var qualityFloor = 0;
+    if (options.quality_floor !== undefined && options.quality_floor !== null) {
+      qualityFloor = finiteNumber(options.quality_floor, 'quality_floor');
+      if (qualityFloor < 0) fail('quality_floor must be >= 0');
+    }
+    var taskLabel = null;
+    if (options.task !== undefined && options.task !== null) {
+      if (typeof options.task !== 'string') fail('task must be a string');
+      taskLabel = options.task;
+    }
+    var taskUnits = 1;
+    if (options.task_units !== undefined && options.task_units !== null) {
+      taskUnits = finiteNumber(options.task_units, 'task_units');
+      if (!(taskUnits > 0)) fail('task_units must be > 0');
+    }
+    var hasTaskTokens = options.task_tokens !== undefined && options.task_tokens !== null;
+    var taskTokens = null;
+    if (hasTaskTokens) {
+      if (typeof options.task_tokens !== 'object' || Array.isArray(options.task_tokens)) {
+        fail('task_tokens must be an object');
+      }
+      taskTokens = {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0
+      };
+      ['input_tokens', 'output_tokens', 'cache_read_tokens'].forEach(function (key) {
+        if (options.task_tokens[key] !== undefined && options.task_tokens[key] !== null) {
+          var value = finiteNumber(options.task_tokens[key], 'task_tokens.' + key);
+          if (value < 0) fail('task_tokens.' + key + ' must be >= 0');
+          taskTokens[key] = value;
+        }
+      });
+    }
+
+    var built = buildRawRows(snapshot, options);
+
+    var usageState = options.usage_state || {};
+    if (typeof usageState !== 'object' || Array.isArray(usageState)) fail('usage_state must be an object');
+    var usedMap = usageState.used_allowance_usd || {};
+    if (typeof usedMap !== 'object' || Array.isArray(usedMap)) fail('usage_state.used_allowance_usd must be an object keyed by model_id');
+
+    var knownIds = {};
+    built.rows.forEach(function (row) { knownIds[row.model_id] = row; });
+    Object.keys(usedMap).forEach(function (modelId) {
+      if (!knownIds[modelId]) fail("usage_state.used_allowance_usd has unknown model_id '" + modelId + "'");
+      var amount = finiteNumber(usedMap[modelId], 'usage_state.used_allowance_usd.' + modelId);
+      if (amount < 0) fail('usage_state amount must be >= 0 for ' + modelId);
+    });
+
+    var snapshotById = {};
+    (snapshot.models || []).forEach(function (model) {
+      if (model && model.model_id) snapshotById[model.model_id] = model;
+    });
+
+    var eligible = [];
+    var rejected = [];
+
+    built.rows.forEach(function (row) {
+      var snap = snapshotById[row.model_id] || {};
+      var spent = Number(usedMap[row.model_id] || 0);
+      var allowanceUsd = row.allowance_usd;
+      var remainingAllowanceUsd = allowanceUsd === null || allowanceUsd === undefined
+        ? null
+        : Math.max(0, allowanceUsd - spent);
+      var exhausted = allowanceUsd !== null && allowanceUsd !== undefined && remainingAllowanceUsd <= 1e-9;
+
+      var estimatedUsageUsd;
+      if (hasTaskTokens) {
+        var inputPrice = firstPrice([
+          row.input_price_per_m, snap.input_price_per_m,
+          row.aa_input_price_per_m, snap.aa_input_price_per_m
+        ]);
+        var outputPrice = firstPrice([
+          row.output_price_per_m, snap.output_price_per_m,
+          row.aa_output_price_per_m, snap.aa_output_price_per_m
+        ]);
+        var cachePrice = firstPrice([
+          row.cache_read_price_per_m, snap.cache_read_price_per_m,
+          row.input_cache_read_price_per_m, snap.input_cache_read_price_per_m,
+          row.aa_cache_hit_price, snap.aa_cache_hit_price
+        ]);
+        if (cachePrice === null) cachePrice = inputPrice;
+        var where = row.provider + '/' + row.model_id;
+        if (taskTokens.input_tokens > 0 && inputPrice === null) {
+          fail('task_tokens requires an input price for model ' + row.name + ' (' + where + '); snapshot has no input_price_per_m or aa_input_price_per_m');
+        }
+        if (taskTokens.output_tokens > 0 && outputPrice === null) {
+          fail('task_tokens requires an output price for model ' + row.name + ' (' + where + '); snapshot has no output_price_per_m or aa_output_price_per_m');
+        }
+        if (taskTokens.cache_read_tokens > 0 && cachePrice === null) {
+          fail('task_tokens requires a cache-read price for model ' + row.name + ' (' + where + '); snapshot has no cache price and no input price to fall back to');
+        }
+        estimatedUsageUsd =
+          taskTokens.input_tokens / 1e6 * (inputPrice || 0) +
+          taskTokens.output_tokens / 1e6 * (outputPrice || 0) +
+          taskTokens.cache_read_tokens / 1e6 * (cachePrice || 0);
+      } else {
+        var aaCost = numericPrice(row.aa_list_cost_per_task);
+        if (aaCost === null) {
+          fail('missing aa_list_cost_per_task for model ' + row.name + ' (' + row.provider + '/' + row.model_id + ')');
+        }
+        estimatedUsageUsd = aaCost * taskUnits;
+      }
+
+      var unmetered = allowanceUsd === null || allowanceUsd === undefined;
+      var effectiveTaskCost = null;
+      var baselineEffectiveTaskCost = null;
+      var requiredAllowanceUsd;
+      var feasible;
+      if (unmetered) {
+        effectiveTaskCost = 0;
+        baselineEffectiveTaskCost = 0;
+        requiredAllowanceUsd = 0;
+        feasible = !exhausted;
+      } else {
+        effectiveTaskCost = remainingAllowanceUsd > 0
+          ? row.subscription_fee_usd * estimatedUsageUsd / remainingAllowanceUsd
+          : null;
+        baselineEffectiveTaskCost = allowanceUsd > 0
+          ? row.subscription_fee_usd * estimatedUsageUsd / allowanceUsd
+          : null;
+        requiredAllowanceUsd = estimatedUsageUsd;
+        feasible = !exhausted && remainingAllowanceUsd + 1e-9 >= estimatedUsageUsd;
+      }
+      var belowFloor = row.intelligence < qualityFloor;
+      var remainingAfterUsd = unmetered
+        ? null
+        : Math.max(0, remainingAllowanceUsd - requiredAllowanceUsd);
+
+      function whySentence() {
+        var parts = [];
+        parts.push(row.name + ' (' + row.provider_name + ' ' + row.plan_name + ') intelligence ' + round(row.intelligence, 2));
+        if (qualityFloor > 0) parts.push('meets quality floor ' + round(qualityFloor, 2));
+        if (unmetered) {
+          parts.push('is unmetered, so the task needs no allowance');
+        } else {
+          parts.push(
+            'needs $' + round(requiredAllowanceUsd, 4) + ' of $' + round(remainingAllowanceUsd, 4) +
+            ' remaining allowance (of $' + round(allowanceUsd, 4) + ')'
+          );
+        }
+        parts.push('effective task cost $' + (effectiveTaskCost === null ? 'null' : round(effectiveTaskCost, 6)));
+        return parts.join(' ');
+      }
+
+      var entry = {
+        model_id: row.model_id,
+        name: row.name,
+        provider: row.provider,
+        provider_name: row.provider_name,
+        plan: row.plan,
+        plan_name: row.plan_name,
+        intelligence: round(row.intelligence, 2),
+        quality_floor: qualityFloor,
+        effective_task_cost_usd: effectiveTaskCost === null ? null : round(effectiveTaskCost, 6),
+        baseline_effective_task_cost_usd: baselineEffectiveTaskCost === null ? null : round(baselineEffectiveTaskCost, 6),
+        estimated_usage_usd: round(estimatedUsageUsd, 4),
+        required_allowance_usd: unmetered && hasTaskTokens ? 0 : (unmetered ? 0 : round(requiredAllowanceUsd, 4)),
+        remaining_allowance_usd: remainingAllowanceUsd === null ? null : round(remainingAllowanceUsd, 4),
+        remaining_after_usd: remainingAfterUsd === null ? null : round(remainingAfterUsd, 4),
+        allowance_usd: allowanceUsd === null || allowanceUsd === undefined ? null : round(allowanceUsd, 4),
+        binding_cap: row.binding_cap,
+        allowance_source: row.allowance_source,
+        exhausted: exhausted,
+        why: whySentence()
+      };
+      if (row.frontier_probability !== undefined) {
+        entry.frontier_probability = round(row.frontier_probability, 4);
+      }
+      // Keep raw values for sorting without leaking them into output.
+      entry._effectiveRaw = effectiveTaskCost;
+      entry._intelligenceRaw = row.intelligence;
+
+      if (!belowFloor && feasible) {
+        eligible.push(entry);
+      } else {
+        var reason;
+        if (belowFloor) reason = 'below_quality_floor';
+        else if (exhausted) reason = 'exhausted';
+        else reason = 'insufficient_allowance';
+        var shortfall = unmetered ? 0 : Math.max(0, requiredAllowanceUsd - remainingAllowanceUsd);
+        rejected.push({
+          model_id: row.model_id,
+          name: row.name,
+          provider: row.provider,
+          plan: row.plan,
+          reason: reason,
+          intelligence: round(row.intelligence, 2),
+          effective_task_cost_usd: effectiveTaskCost === null ? null : round(effectiveTaskCost, 6),
+          estimated_usage_usd: round(estimatedUsageUsd, 4),
+          required_allowance_usd: unmetered ? 0 : round(requiredAllowanceUsd, 4),
+          remaining_allowance_usd: remainingAllowanceUsd === null ? null : round(remainingAllowanceUsd, 4),
+          shortfall_allowance_usd: round(shortfall, 4),
+          allowance_source: row.allowance_source
+        });
+      }
+    });
+
+    eligible.sort(function (a, b) {
+      var aCost = a._effectiveRaw === null ? Infinity : a._effectiveRaw;
+      var bCost = b._effectiveRaw === null ? Infinity : b._effectiveRaw;
+      if (aCost !== bCost) return aCost - bCost;
+      if (b._intelligenceRaw !== a._intelligenceRaw) return b._intelligenceRaw - a._intelligenceRaw;
+      var byName = a.name.localeCompare(b.name);
+      if (byName !== 0) return byName;
+      var byProvider = a.provider.localeCompare(b.provider);
+      if (byProvider !== 0) return byProvider;
+      return a.model_id.localeCompare(b.model_id);
+    });
+    eligible.forEach(function (entry) {
+      delete entry._effectiveRaw;
+      delete entry._intelligenceRaw;
+    });
+
+    var recommendation = eligible.length ? eligible[0] : null;
+    var taskOut = {
+      label: taskLabel,
+      task_units: taskUnits
+    };
+    if (hasTaskTokens) taskOut.task_tokens = taskTokens;
+
+    return {
+      snapshot: {
+        schema_version: snapshot.schema_version,
+        fetched_at: snapshot.fetched_at,
+        sources: snapshot.sources
+      },
+      horizon: {
+        key: built.horizon.key,
+        label: built.horizon.label,
+        days: round(built.horizon.days, 4)
+      },
+      task: taskOut,
+      quality_floor: qualityFloor,
+      subscriptions: built.subscriptions.map(publicSubscription),
+      usage_state: { used_allowance_usd: usedMap },
+      recommendation: recommendation,
+      feasible: eligible,
+      rejected: rejected,
+      summary: {
+        eligible_count: eligible.length,
+        rejected_count: rejected.length,
+        total_monthly_usd: round(built.subscriptions.reduce(function (sum, item) { return sum + item.monthly_usd; }, 0), 2),
+        total_horizon_fee_usd: round(built.subscriptions.reduce(function (sum, item) {
+          return sum + horizonFee(item.monthly_usd, built.horizon.days);
+        }, 0), 2),
+        selected_model_id: recommendation ? recommendation.model_id : null
+      },
+      assumptions: snapshot.assumptions,
+      skipped: built.skipped
+    };
+  }
+
   function subscriptionCatalog(snapshot) {
     return {
       snapshot: {
@@ -785,6 +1057,7 @@
     normalizeSubscriptions: normalizeSubscriptions,
     rankModels: rankModels,
     planUsage: planUsage,
+    routeTask: routeTask,
     subscriptionCatalog: subscriptionCatalog
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

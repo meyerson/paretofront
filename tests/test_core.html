@@ -163,6 +163,75 @@
   check('plan: exhausted model off remaining frontier',
     planned.frontier.every(function (m) { return m.model_id !== 'opencode-go/cheap'; }));
 
+  // Router: deterministic quality-floor + remaining-allowance routing
+  var routed = ParetoCore.routeTask(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ],
+    quality_floor: 40,
+    task: 'fixture task'
+  });
+  check('route: recommendation present', !!routed.recommendation);
+  check('route: cheapest feasible above floor wins', routed.recommendation.model_id === 'opencode-go/strong');
+  check('route: below-floor models rejected', routed.rejected.some(function (r) {
+    return r.model_id === 'opencode-go/cheap' && r.reason === 'below_quality_floor';
+  }));
+  check('route: task label echoed', routed.task.label === 'fixture task' && routed.quality_floor === 40);
+  check('route: required allowance matches AA list cost', eq(routed.recommendation.required_allowance_usd, 1.0));
+
+  var routedFallback = ParetoCore.routeTask(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ],
+    quality_floor: 40,
+    usage_state: { used_allowance_usd: { 'opencode-go/strong': 49.5 } }
+  });
+  check('route: insufficient Go allowance falls back to OpenAI', routedFallback.recommendation && routedFallback.recommendation.model_id === 'openai/model');
+  check('route: shortfall visible in rejected list', routedFallback.rejected.some(function (r) {
+    return r.model_id === 'opencode-go/strong' && r.reason === 'insufficient_allowance' && eq(r.shortfall_allowance_usd, 0.5);
+  }));
+
+  var routedExhausted = ParetoCore.routeTask(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ],
+    quality_floor: 60,
+    usage_state: { used_allowance_usd: { 'openai/model': 46.16 } }
+  });
+  check('route: no feasible model returns null recommendation', routedExhausted.recommendation === null);
+  check('route: exhausted model rejected as exhausted', routedExhausted.rejected.some(function (r) {
+    return r.model_id === 'openai/model' && r.reason === 'exhausted' && r.exhausted === undefined;
+  }));
+
+  var routedUnits = ParetoCore.routeTask(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    quality_floor: 40,
+    task_units: 2
+  });
+  check('route: task_units scales required allowance', eq(routedUnits.recommendation.required_allowance_usd, 2.0) && eq(routedUnits.recommendation.effective_task_cost_usd, round6(routedUnits.recommendation.baseline_effective_task_cost_usd)));
+
+  var threwFloor = false;
+  try { ParetoCore.routeTask(snapshot, { horizon: 'week', quality_floor: -1 }); } catch (e) { threwFloor = true; }
+  check('route: negative quality_floor rejected', threwFloor);
+  var threwUnits = false;
+  try { ParetoCore.routeTask(snapshot, { horizon: 'week', task_units: 0 }); } catch (e) { threwUnits = true; }
+  check('route: non-positive task_units rejected', threwUnits);
+  var threwUsage = false;
+  try { ParetoCore.routeTask(snapshot, { horizon: 'week', usage_state: { used_allowance_usd: { 'opencode-go/strong': -1 } } }); } catch (e) { threwUsage = true; }
+  check('route: negative usage rejected', threwUsage);
+  var threwUnknown = false;
+  try { ParetoCore.routeTask(snapshot, { horizon: 'week', usage_state: { used_allowance_usd: { nope: 1 } } }); } catch (e) { threwUnknown = true; }
+  check('route: unknown usage model_id rejected', threwUnknown);
+
+  function round6(v) { return Math.round(v * 1e6) / 1e6; }
+
   var catalog = ParetoCore.subscriptionCatalog(snapshot);
   var horizonKeys = catalog.horizons.map(function (h) { return h.key; });
   check('catalog: horizons include week', horizonKeys.indexOf('week') !== -1);

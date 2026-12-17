@@ -205,6 +205,44 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "route_task",
+    description:
+      "Deterministically route one task to the cheapest feasible model at or above quality_floor, given subscriptions, horizon, optional usage_state and either AA task_units or explicit task_tokens. Returns recommendation, feasible list and rejected reasons.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Optional human label for the task (echoed only)" },
+        quality_floor: { type: "number", minimum: 0, description: "Minimum AA Intelligence Index (default 0)" },
+        task_units: { type: "number", exclusiveMinimum: 0, description: "Number of AA tasks to size for (default 1); used when task_tokens is omitted" },
+        task_tokens: {
+          type: "object",
+          description: "Explicit per-task token counts priced at list per-million prices; omitted fields default to 0",
+          properties: {
+            input_tokens: { type: "number", minimum: 0 },
+            output_tokens: { type: "number", minimum: 0 },
+            cache_read_tokens: { type: "number", minimum: 0 },
+          },
+          additionalProperties: false,
+        },
+        subscriptions: subscriptionSchema(),
+        horizon: horizonSchema(),
+        usage_state: {
+          type: "object",
+          description: "Allowance already used, keyed by model_id",
+          properties: {
+            used_allowance_usd: {
+              type: "object",
+              additionalProperties: { type: "number" },
+              description: "Allowance USD already used, keyed by model_id",
+            },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function rpcResult(id, result) {
@@ -248,6 +286,8 @@ function handleMcpMessage(message) {
             data = ParetoCore.rankModels(__SNAPSHOT__, args);
           } else if (name === "plan_usage") {
             data = ParetoCore.planUsage(__SNAPSHOT__, args);
+          } else if (name === "route_task") {
+            data = ParetoCore.routeTask(__SNAPSHOT__, args);
           } else {
             return rpcError(id, -32602, "Unknown tool: " + name);
           }
@@ -325,7 +365,9 @@ async function handleApiRankPlan(request, pathname) {
     const data =
       pathname === "/api/v1/rank"
         ? ParetoCore.rankModels(__SNAPSHOT__, body)
-        : ParetoCore.planUsage(__SNAPSHOT__, body);
+        : pathname === "/api/v1/route"
+          ? ParetoCore.routeTask(__SNAPSHOT__, body)
+          : ParetoCore.planUsage(__SNAPSHOT__, body);
     return jsonResponse(data, 200);
   } catch (error) {
     return jsonResponse({ error: error.message }, 400);
@@ -435,7 +477,11 @@ async function handleRequest(request) {
     return jsonResponse(__SNAPSHOT__);
   }
 
-  if (pathname === "/api/v1/rank" || pathname === "/api/v1/plan") {
+  if (
+    pathname === "/api/v1/rank" ||
+    pathname === "/api/v1/plan" ||
+    pathname === "/api/v1/route"
+  ) {
     if (request.method !== "POST") {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }

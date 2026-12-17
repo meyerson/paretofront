@@ -200,12 +200,18 @@
     <h3>Plan usage against remaining allowance</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/plan -H 'content-type: application/json' -d '{"horizon":"week","usage_state":{"used_allowance_usd":{"opencode-go/hy4-flash":7.5}},"planned_tasks":[{"model_id":"opencode-go/hy4-flash","count":100}]}'</code></pre>
 
+    <h3>Route one task: quality floor + remaining quota</h3>
+    <pre><code>curl -s https://paretofront.net/api/v1/route -H 'content-type: application/json' -d '{"horizon":"week","task":"fix failing parser tests","quality_floor":40,"task_units":1,"usage_state":{"used_allowance_usd":{}}}'</code></pre>
+    <p>Build <code>usage_state</code> from local logs with the read-only CLI:
+      <code>python3 scripts/usage_state.py --days 7 --pretty</code> (OpenCode SQLite, Codex rollouts, Claude transcripts; priced from the snapshot).</p>
+
     <h3>Remote MCP</h3>
     <p>Point an MCP client at <code>https://paretofront.net/mcp</code>. Tools:</p>
     <ul>
       <li><code>subscription_catalog</code> — providers, plans and defaults</li>
       <li><code>rank_models</code> — frontier for a subscription bundle and horizon</li>
       <li><code>plan_usage</code> — check planned tasks against remaining allowance</li>
+      <li><code>route_task</code> — cheapest feasible model for a quality floor, task estimate, and remaining quota</li>
     </ul>
   </section>
 </main>
