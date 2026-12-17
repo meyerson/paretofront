@@ -91,9 +91,9 @@ Caveats:
 
 Output `site/snapshot.json` records `sources`, `assumptions`, `defaults`,
 `catalog`, `fetched_at` (UTC, `Z` suffix), and `skipped` models with reasons.
-The current snapshot (fetched 2026-12-17) has 34 models: 24 OpenCode Go +
-10 OpenAI. Requests never scrape live sites; re-run the snapshot build to
-refresh prices. Models without AA data, non-chat Go models, and models
+The committed snapshot (fetched 2026-12-17) has 34 models: 24 OpenCode Go +
+10 OpenAI. Requests never scrape live sites; the GitHub Actions workflow
+refreshes the committed snapshot every 4 hours. Models without AA data, non-chat Go models, and models
 without a monthly allowance are skipped.
 
 ## Local development
@@ -213,6 +213,35 @@ Example MCP client config:
 
 ## Deployment
 
+### Automated refresh and deploy
+
+`.github/workflows/refresh.yml` runs:
+
+- every 4 hours (`cron: "0 */4 * * *"`, UTC),
+- on manual `workflow_dispatch`,
+- on pushes to `main` touching `site/`, `worker/`, `scripts/`, `tests/`, the
+  `Justfile`, or the workflow itself.
+
+Each run scrapes the live sources, validates `site/snapshot.json`, commits the
+refreshed snapshot back to `main`, rebuilds `dist/worker.js`, and uploads the
+Worker to Cloudflare. Pushes made by the workflow's `GITHUB_TOKEN` do not
+re-trigger the workflow.
+
+Cloudflare deployment requires two repository Actions secrets
+(Settings → Secrets and variables → Actions):
+
+```sh
+CLOUDFLARE_API_TOKEN=…
+CLOUDFLARE_ACCOUNT_ID=…
+```
+
+The token needs **Account → Workers Scripts: Edit** for routine uploads
+(the workflow passes `--no-domains`, so custom domains are only managed by a
+manual deploy). If the secrets are absent, the refresh job still commits the
+snapshot and warns that deployment was skipped.
+
+### Manual deploy
+
 1. Refresh the snapshot (needs network):
 
    ```sh
@@ -243,6 +272,8 @@ Example MCP client config:
 
    The deploy reads the env file above and uploads `dist/worker.js` as the
    `paretofront.net` Worker, which serves both the static site and the API.
+   It also attaches `paretofront.net` / `www.paretofront.net`; the automated
+   workflow uses `--no-domains` and only rotates the uploaded bundle.
 
 ## Repo layout
 
@@ -264,4 +295,6 @@ tests/
   test_core.html     browser harness for site/core.js
 dist/             generated Worker bundle (gitignored)
 Justfile          task recipes (just)
+.github/
+  workflows/refresh.yml  scheduled snapshot refresh + Cloudflare deploy
 ```
