@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ParetoFront — pick models inside subscriptions you already pay for</title>
-<meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside the OpenCode Go and ChatGPT / Codex Pro subscriptions you already pay for.">
+<meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -77,7 +77,7 @@
 
       <div id="emptyState" class="card empty-state" hidden>
         <h2>No subscription selected</h2>
-        <p>Tick at least one subscription above — OpenCode Go and/or ChatGPT / Codex Pro — and ParetoFront will rank every model your allowance can reach.</p>
+        <p>Tick at least one subscription above — OpenCode Go, OpenCode Free (Zen), and/or ChatGPT Free/Go/Plus/Pro — and ParetoFront will rank every model your allowance can reach.</p>
         <p class="muted">Nothing is sent anywhere: ranking runs entirely in your browser from a static snapshot.</p>
       </div>
 
@@ -93,7 +93,8 @@
 
       <div class="legend" aria-label="Chart legend">
         <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> OpenCode Go model</span>
-        <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / Codex model</span>
+        <span class="legend-item"><span class="swatch sw-opencode" aria-hidden="true"></span> OpenCode Free (Zen) model</span>
+        <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / ChatGPT model</span>
         <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Combined frontier (halo)</span>
         <span class="legend-item"><span class="swatch sw-stair" aria-hidden="true"></span> Frontier staircase</span>
         <span class="legend-item"><span class="swatch sw-band" aria-hidden="true"></span> <span id="bandLegendLabel">90% modeled uncertainty band</span></span>
@@ -222,7 +223,8 @@
     <ul class="caveats">
       <li>Snapshot fetched at <span id="snapshotFetched">—</span>; model data refreshes via the snapshot.</li>
       <li>Artificial Analysis task costs are benchmark estimates, not actual bills.</li>
-      <li>Codex Pro’s weekly dollar allowance is unpublished — the 1:1 list-price assumption is the default, or set your known weekly allowance above.</li>
+      <li>ChatGPT paid plans (Go/Plus/Pro) do not publish weekly dollar allowances — the 1:1 list-price assumption is the default, or set your known weekly allowance above. ChatGPT Free ($0) is modeled as a limited trial for GPT-6 Luna only.</li>
+      <li>Free plans (ChatGPT Free and OpenCode Free/Zen) have $0 subscription and $0 effective cost per task; their unpublished daily/per-IP request limits are not modeled.</li>
       <li>Effective cost assumes you use the available subscription allowance over the selected horizon; inside the allowance marginal cost is $0.</li>
       <li>The shaded band is a modeled Monte Carlo sensitivity envelope (defaults: &sigma;<sub>I</sub> = 1.5 index points, &sigma;<sub>ln&nbsp;C</sub> = 0.30, &sigma;<sub>ln&nbsp;A</sub> = 0.50 for assumed 1:1 Codex allowances; 90%, 2,000 seeded draws) &mdash; not an Artificial Analysis confidence interval. <a href="./math.html">Read the math</a>.</li>
     </ul>

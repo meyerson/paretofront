@@ -7,10 +7,11 @@
   'use strict';
 
   var GO_COLOR = '#0f766e';
+  var OPENCODE_COLOR = '#15803d';
   var CODEX_COLOR = '#6d28d9';
   var AMBER = '#d97706';
   var HORIZONS = ['week', 'month', 'quarter', 'year'];
-  var PARAM_KEY = { 'opencode-go': 'go', 'openai': 'codex' };
+  var PARAM_KEY = { 'opencode-go': 'go', 'opencode': 'opencode', 'openai': 'codex' };
   var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   var UNCERTAINTY_PARAMS = {
     sigma_intelligence: 'unc_i',
@@ -63,6 +64,7 @@
   function fmtCost(value) {
     if (value === null || value === undefined || !isFinite(value)) return '—';
     var v = Number(value);
+    if (v === 0) return '$0.00';
     if (Math.abs(v) < 10) return '$' + v.toFixed(4);
     return fmtMoney(v, 2);
   }
@@ -92,6 +94,7 @@
       case '5h': return '5-hour';
       case 'assumed_1:1': return 'Assumed 1:1';
       case 'weekly_allowance_override': return 'Weekly override';
+      case 'free_plan': return 'Free (unmetered)';
       default: return cap ? String(cap) : '—';
     }
   }
@@ -103,16 +106,22 @@
   }
   function providerBadgeText(row) {
     if (row.provider === 'opencode-go') return 'Go';
-    if (row.provider === 'openai') return 'Codex Pro';
+    if (row.provider === 'opencode') return 'OpenCode Free';
+    if (row.provider === 'openai') {
+      if (row.plan && row.plan.indexOf('pro-') === 0) return 'Codex Pro';
+      return 'Codex ' + (row.plan_name || row.plan || 'Free');
+    }
     return row.provider_name || row.provider;
   }
   function badgeClass(providerId) {
     if (providerId === 'opencode-go') return 'badge badge-go';
+    if (providerId === 'opencode') return 'badge badge-opencode';
     if (providerId === 'openai') return 'badge badge-codex';
     return 'badge';
   }
   function providerColor(providerId, fallback) {
     if (providerId === 'opencode-go') return GO_COLOR;
+    if (providerId === 'opencode') return OPENCODE_COLOR;
     if (providerId === 'openai') return CODEX_COLOR;
     return fallback || '#475569';
   }
@@ -360,8 +369,10 @@
       nameLabel.appendChild(nameSpan);
       if (provider.allowance && provider.allowance.note) {
         var sub = el('span', 'model-sub', provider.id === 'openai'
-          ? 'Weekly dollar allowance unpublished — see Assumptions.'
-          : 'Per-model published allowance.');
+          ? 'Free/Go/Plus/Pro — paid weekly allowance unpublished.'
+          : (provider.id === 'opencode'
+            ? 'Free models; unpublished daily limit.'
+            : 'Per-model published allowance.'));
         nameLabel.appendChild(sub);
       }
       head.appendChild(check);
@@ -407,7 +418,7 @@
         wInput.placeholder = 'Blank = 1:1 default';
         var hintId = 'weekly-openai-hint';
         wInput.setAttribute('aria-describedby', hintId);
-        var hint = el('p', 'muted small', 'Blank keeps the default 1:1 list-price assumption (weekly fee valued as allowance). Set this only if you know your weekly dollar allowance.');
+        var hint = el('p', 'muted small', 'Paid ChatGPT plans: blank keeps the default 1:1 list-price assumption (weekly fee valued as allowance). Set this only if you know your weekly dollar allowance; Free is $0 and ignores this.');
         hint.id = hintId;
         advBody.appendChild(wLabel);
         advBody.appendChild(wInput);
@@ -590,10 +601,10 @@
     var wrap = byId('chart');
     clear(wrap);
     var models = (result.models || []).filter(function (m) {
-      return m && isFinite(m.cost) && m.cost > 0 && isFinite(m.intelligence);
+      return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
     var frontier = (result.frontier || []).filter(function (m) {
-      return m && isFinite(m.cost) && m.cost > 0 && isFinite(m.intelligence);
+      return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
     if (!models.length) return;
 
@@ -626,20 +637,32 @@
       bandLegend.textContent = fmtPct(uncertainty.assumptions.band) + ' modeled uncertainty band';
     }
 
+    // $0 free-plan models live on a dedicated left rail so the positive-cost
+    // log axis stays finite.
+    var hasFree = models.some(function (m) { return m.cost === 0; });
     var minCost = Infinity, maxCost = -Infinity, minInt = Infinity, maxInt = -Infinity;
     models.forEach(function (m) {
-      if (m.cost < minCost) minCost = m.cost;
-      if (m.cost > maxCost) maxCost = m.cost;
+      if (m.cost > 0) {
+        if (m.cost < minCost) minCost = m.cost;
+        if (m.cost > maxCost) maxCost = m.cost;
+      }
       if (m.intelligence < minInt) minInt = m.intelligence;
       if (m.intelligence > maxInt) maxInt = m.intelligence;
     });
     var minYVal = minInt, maxYVal = maxInt;
     bandPts.forEach(function (p) {
-      if (p.cost < minCost) minCost = p.cost;
-      if (p.cost > maxCost) maxCost = p.cost;
+      if (p.cost > 0) {
+        if (p.cost < minCost) minCost = p.cost;
+        if (p.cost > maxCost) maxCost = p.cost;
+      }
       if (p.low < minYVal) minYVal = p.low;
       if (p.high > maxYVal) maxYVal = p.high;
     });
+    if (!(minCost > 0) || !(maxCost > 0) || !isFinite(minCost) || !isFinite(maxCost)) {
+      minCost = bandPts.length ? bandPts[0].cost : 0.001;
+      maxCost = bandPts.length ? bandPts[bandPts.length - 1].cost : 1;
+    }
+    if (!(maxCost > minCost)) maxCost = minCost * 1.000001;
     var logMinAll = Math.log(minCost), logMaxAll = Math.log(maxCost);
     var logRange = logMaxAll - logMinAll;
     if (!(logRange > 0)) logRange = 1;
@@ -647,9 +670,12 @@
     var domLogMin = logMinAll - logRange * xPad;
     var domLogMax = logMaxAll + logRange * xPad;
     var domMin = Math.exp(domLogMin), domMax = Math.exp(domLogMax);
+    var dataLeft = margin.left + (hasFree ? 46 : 0);
+    var dataW = plotRight - dataLeft;
 
     function xFor(cost) {
-      return margin.left + ((Math.log(cost) - domLogMin) / (domLogMax - domLogMin)) * plotW;
+      if (hasFree && cost <= 0) return margin.left + 10;
+      return dataLeft + ((Math.log(cost) - domLogMin) / (domLogMax - domLogMin)) * dataW;
     }
     var yMin = Math.max(0, Math.floor((minYVal - 4) / 5) * 5);
     var yMax = Math.ceil((maxYVal + 3) / 5) * 5;
@@ -673,6 +699,7 @@
       models.length + ' models. Frontier has ' + frontier.length + ' models.' +
       (cheapest ? ' Cheapest is ' + cheapest.name + ' at ' + fmtCost(cheapest.cost) + ' per task.' : '') +
       (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '') +
+      (hasFree ? ' Free-plan models are shown on the $0 rail.' : '') +
       (bandPts.length >= 2 && uncertainty ? ' Shaded ' + fmtPct(uncertainty.assumptions.band) + ' modeled uncertainty band from ' + uncertainty.assumptions.draws + ' Monte Carlo draws.' : '');
 
     var svg = svgEl('svg', {
@@ -686,6 +713,11 @@
 
     // Plot background + grid
     svg.appendChild(svgEl('rect', { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: '#ffffff', stroke: '#cbd5e1', 'stroke-width': 1 }));
+    if (hasFree) {
+      var freeX = xFor(0);
+      svg.appendChild(svgEl('line', { x1: freeX, y1: margin.top, x2: freeX, y2: plotBottom, stroke: '#86efac', 'stroke-width': 1.5, 'stroke-dasharray': '4 4' }));
+      svg.appendChild(svgEl('text', { x: freeX, y: plotBottom + 20, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, fill: '#15803d' }, '$0'));
+    }
     xticks.forEach(function (t) {
       var x = xFor(t);
       svg.appendChild(svgEl('line', { x1: x, y1: margin.top, x2: x, y2: plotBottom, stroke: '#e2e8f0', 'stroke-width': 1, 'stroke-dasharray': '3 4' }));
@@ -740,6 +772,11 @@
         var p = svgEl('polygon', { points: diamondPoints(cx, cy, r) });
         for (var k in attrs) p.setAttribute(k, attrs[k]);
         g.appendChild(p);
+      } else if (row.provider === 'opencode') {
+        var side = isFrontier ? 12 : 9;
+        var sq = svgEl('rect', { x: cx - side / 2, y: cy - side / 2, width: side, height: side, rx: 2 });
+        for (var k3 in attrs) sq.setAttribute(k3, attrs[k3]);
+        g.appendChild(sq);
       } else {
         var c = svgEl('circle', { cx: cx, cy: cy, r: isFrontier ? 6.5 : 4.5 });
         for (var k2 in attrs) c.setAttribute(k2, attrs[k2]);
@@ -873,6 +910,9 @@
       var captionText = result.models.length + ' models \u00b7 ' + frontier.length +
         ' on the deterministic frontier (amber halo + staircase). ' +
         'Points on the staircase are never beaten on both price and intelligence by another point to their lower-left/right.';
+      if (hasFree) {
+        captionText += ' Green squares sit on the $0 free rail (OpenCode Free and ChatGPT Free); free-plan daily limits are unpublished and not modeled.';
+      }
       if (bandPts.length >= 2 && uncertainty && uncertainty.assumptions) {
         var ua = uncertainty.assumptions;
         captionText += ' Shaded band: ' + fmtPct(ua.band) + ' pointwise Monte Carlo envelope over ' +

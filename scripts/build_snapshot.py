@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models"
+ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models"
 AA_API_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 AA_API_KEY_ENV = "AA_KEY"
 CODEX_PRICING_URL = "https://chatgpt.com/codex/pricing"
@@ -73,6 +74,16 @@ OPENAI_MODELS: list[tuple[str, str]] = [
     ("GPT-5.6 Luna", "gpt-5-6-luna"),
 ]
 
+# OpenCode Free (Zen) chat model id -> Artificial Analysis slug.
+OPENCODE_FREE_MODELS: dict[str, str] = {
+    "deepseek-v4.1-flash-free": "deepseek-v4-1-flash",
+    "muse-ember-1.1-free": "muse-ember-1-1",
+    "hy4-flash-free": "tencent-hy4-flash",
+    "mimo-v2.6-flash-free": "mimo-v2-6-flash",
+    "nemotron-3.5-super-vl-free": "nemotron-3-5-super-vl",
+    "nemotron-3.5-lightning-free": "nemotron-3-5-lightning",
+}
+
 CATALOG: dict[str, Any] = {
     "providers": [
         {
@@ -101,20 +112,43 @@ CATALOG: dict[str, Any] = {
             },
         },
         {
+            "id": "opencode",
+            "name": "OpenCode Free (Zen)",
+            "short_name": "OpenCode Free",
+            "color": "#15803d",
+            "plans": [
+                {"id": "free", "name": "Free", "monthly_usd": 0},
+            ],
+            "allowance": {
+                "type": "free_unmetered",
+                "source": "unpublished_daily_limit",
+                "note": "Free chat models: $0 subscription and $0 effective cost per AA task. Daily request limit is unpublished and enforced per IP; not modeled.",
+            },
+        },
+        {
             "id": "openai",
-            "name": "ChatGPT / Codex Pro",
-            "short_name": "Codex Pro",
+            "name": "ChatGPT / Codex",
+            "short_name": "Codex",
             "color": "#6d28d9",
             "plans": [
-                {"id": "pro-100", "name": "Codex Pro $100/mo", "monthly_usd": 100},
-                {"id": "pro-200", "name": "Codex Pro $200/mo", "monthly_usd": 200},
-                {"id": "pro-500", "name": "Codex Pro $500/mo", "monthly_usd": 500},
+                {
+                    "id": "free",
+                    "name": "Free",
+                    "monthly_usd": 0,
+                    "model_ids": ["openai/gpt-6-luna"],
+                    "note": "Limited trial access; modeled for GPT-6 Luna only",
+                },
+                {"id": "go", "name": "Go", "monthly_usd": 8},
+                {"id": "plus", "name": "Plus", "monthly_usd": 20},
+                {"id": "pro-100", "name": "Codex Pro", "monthly_usd": 100},
+                {"id": "pro-200", "name": "Codex Pro", "monthly_usd": 200},
+                {"id": "pro-500", "name": "Codex Pro", "monthly_usd": 500},
             ],
             "allowance": {
                 "type": "unpublished",
                 "source": "assumed_1:1",
                 "weekly_allowance_usd": None,
-                "note": "OpenAI publishes Pro pricing and says weekly limits may apply, but not a dollar allowance. By default weekly fee is valued 1:1 with list-price usage; pass weekly_allowance_usd to model a known allowance.",
+                "note": "OpenAI publishes ChatGPT Free/Go/Plus and Pro pricing, but not weekly dollar allowances. Paid plans value weekly fee 1:1 with list-price usage by default; pass weekly_allowance_usd to model a known allowance. Free is a $0 limited trial modeled for GPT-6 Luna only.",
             },
         },
     ]
@@ -237,6 +271,7 @@ def build_snapshot(
     aa_by_slug: dict[str, dict[str, Any] | None],
     fetched_at: str | None = None,
     aa_index_version: float | None = None,
+    zen_payload: dict[str, Any] | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a snapshot from already-fetched upstream data (pure function)."""
     go_models = go_payload.get("data", []) if isinstance(go_payload, dict) else go_payload
@@ -262,6 +297,7 @@ def build_snapshot(
         cost = go_model.get("cost") or {}
         text_cost = cost.get("text") or {}
         input_price = (text_cost.get("input") or {}).get("price")
+        cache_read_price = ((text_cost.get("input") or {}).get("cache") or {}).get("read")
         output_price = (text_cost.get("output") or {}).get("price")
         limits_data = go_model.get("limit") or {}
         entry: dict[str, Any] = {
@@ -279,6 +315,7 @@ def build_snapshot(
             "max_output_tokens": limits_data.get("output"),
             "input_price_per_m": input_price,
             "output_price_per_m": output_price,
+            "cache_read_price_per_m": cache_read_price,
         }
         for extra in (
             "aa_id",
@@ -319,6 +356,48 @@ def build_snapshot(
                 entry[extra] = aa[extra]
         models.append(entry)
 
+    zen_models = (
+        (zen_payload.get("data", []) if isinstance(zen_payload, dict) else zen_payload)
+        if zen_payload
+        else []
+    )
+    for zen_model in zen_models:
+        zen_id = zen_model.get("id", "")
+        if zen_model.get("type") != "chat" or zen_id not in OPENCODE_FREE_MODELS:
+            continue
+        slug = OPENCODE_FREE_MODELS[zen_id]
+        aa = aa_by_slug.get(slug)
+        if not aa:
+            skipped.append({"model": f"opencode/{zen_id}", "reason": "no AA intelligence/cost data"})
+            continue
+        limits_data = zen_model.get("limit") or {}
+        entry = {
+            "provider": "opencode",
+            "model_id": f"opencode/{zen_id}",
+            "source_id": zen_id,
+            "name": zen_model.get("name") or aa.get("aa_name") or zen_id,
+            "aa_slug": slug,
+            "aa_name": aa.get("aa_name"),
+            "intelligence": aa["intelligence"],
+            "aa_cost_per_task": aa["aa_cost_per_task"],
+            "release_date": zen_model.get("release_date"),
+            "context_tokens": limits_data.get("context"),
+            "max_output_tokens": limits_data.get("output"),
+            "input_price_per_m": 0,
+            "output_price_per_m": 0,
+        }
+        for extra in (
+            "aa_id",
+            "aa_creator",
+            "aa_release_date",
+            "aa_input_price_per_m",
+            "aa_output_price_per_m",
+            "aa_cache_hit_price",
+        ):
+            if extra in aa:
+                entry[extra] = aa[extra]
+        models.append(entry)
+
     models.sort(key=lambda item: (item["provider"], item["name"].lower()))
     timestamp = fetched_at or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     return {
@@ -326,6 +405,7 @@ def build_snapshot(
         "fetched_at": timestamp,
         "sources": {
             "opencode_go_models": GO_MODELS_URL,
+            "opencode_zen_models": ZEN_MODELS_URL,
             "artificial_analysis": AA_API_URL,
             "openai_codex_pricing": CODEX_PRICING_URL,
         },
@@ -337,7 +417,8 @@ def build_snapshot(
             "days_per_month": 7 * (52 / 12),
             "horizon_fee_formula": "monthly_usd * horizon_days / (7 * 52 / 12)",
             "effective_cost_formula": "subscription_horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd",
-            "codex_pro_weekly_allowance": "unpublished; default 1:1 weekly fee; user may override weekly_allowance_usd",
+            "codex_pro_weekly_allowance": "OpenAI ChatGPT paid plans (Go/Plus/Pro): weekly dollar allowance unpublished; default 1:1 weekly fee; user may override weekly_allowance_usd",
+            "free_plans": "OpenAI/ChatGPT Free and OpenCode Free (Zen): $0 subscription fee, $0 effective cost per task, no dollar allowance; unpublished daily/free usage limits not modeled",
             "aa_metric": "Artificial Analysis Intelligence Index and cost per task from the official Data API; attribution required; benchmark estimate, not an actual bill",
             **({"aa_intelligence_index_version": aa_index_version} if aa_index_version is not None else {}),
         },
@@ -351,8 +432,14 @@ def build_snapshot(
 def fetch_live_snapshot(api_key: str | None = None) -> dict[str, Any]:
     key = os.environ.get(AA_API_KEY_ENV, "") if api_key is None else api_key
     go_payload = _get_json(GO_MODELS_URL, timeout=30.0)
+    zen_payload = _get_json(ZEN_MODELS_URL, timeout=30.0)
     aa_by_slug, aa_index_version = fetch_aa_models(key)
-    return build_snapshot(go_payload, aa_by_slug, aa_index_version=aa_index_version)
+    return build_snapshot(
+        go_payload,
+        aa_by_slug,
+        aa_index_version=aa_index_version,
+        zen_payload=zen_payload,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

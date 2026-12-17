@@ -74,7 +74,7 @@ function subscriptionSchema() {
     items: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: ["opencode-go", "openai"] },
+        provider: { type: "string", enum: ["opencode-go", "opencode", "openai"] },
         plan: { type: "string" },
         monthly_usd: { type: "number" },
         weekly_allowance_usd: { type: ["number", "null"] },
@@ -490,6 +490,56 @@ async function handleRequest(request) {
 
   if (pathname.startsWith("/api/")) {
     return jsonResponse({ error: "Not found: " + pathname }, 404);
+  }
+
+  if (
+    pathname === "/skills" ||
+    pathname === "/skills/" ||
+    pathname === "/skills/index.json" ||
+    pathname === "/skills/paretofront/SKILL.md" ||
+    pathname === "/skills/paretofront.md" ||
+    pathname === "/skills/paretofront/paretofront.md" ||
+    pathname === "/skills/paretofront/scripts/route.py" ||
+    pathname === "/skills/paretofront/scripts/usage_state.py"
+  ) {
+    // Older bundles may not embed the skill catalog; fall through to 404.
+    const skillIndexJson =
+      typeof EMBEDDED !== "undefined" ? EMBEDDED?.skill_index_json : undefined;
+    const skillMd =
+      typeof EMBEDDED !== "undefined" ? EMBEDDED?.skill_md : undefined;
+    const skillRoutePy =
+      typeof EMBEDDED !== "undefined" ? EMBEDDED?.skill_route_py : undefined;
+    const skillUsagePy =
+      typeof EMBEDDED !== "undefined" ? EMBEDDED?.skill_usage_py : undefined;
+
+    let body;
+    let contentType;
+    if (
+      pathname === "/skills" ||
+      pathname === "/skills/" ||
+      pathname === "/skills/index.json"
+    ) {
+      body = skillIndexJson;
+      contentType = "application/json; charset=utf-8";
+    } else if (
+      pathname === "/skills/paretofront/SKILL.md" ||
+      pathname === "/skills/paretofront.md" ||
+      pathname === "/skills/paretofront/paretofront.md"
+    ) {
+      body = skillMd;
+      contentType = "text/markdown; charset=utf-8";
+    } else if (pathname === "/skills/paretofront/scripts/route.py") {
+      body = skillRoutePy;
+      contentType = "text/x-python; charset=utf-8";
+    } else {
+      body = skillUsagePy;
+      contentType = "text/x-python; charset=utf-8";
+    }
+
+    if (typeof body === "string") {
+      if (request.method !== "GET") return textResponse("Method not allowed", 405);
+      return assetResponse(body, contentType, "public, max-age=300");
+    }
   }
 
   return textResponse("Not found: " + pathname, 404);

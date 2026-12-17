@@ -207,14 +207,26 @@
 
     subscriptions.forEach(function (subscription) {
       var providerCatalog = getProviderCatalog(snapshot, subscription.provider);
+      var planCatalog = getPlan(providerCatalog, subscription.plan);
       var models = snapshot.models.filter(function (model) { return model.provider === subscription.provider; });
       models.forEach(function (model) {
+        if (planCatalog && Array.isArray(planCatalog.model_ids) &&
+            planCatalog.model_ids.indexOf(model.model_id) < 0) {
+          return;
+        }
         var fee = horizonFee(subscription.monthly_usd, horizon.days);
-        var allowanceUsd;
+        var allowanceUsd = null;
         var bindingCap;
         var allowanceSource;
         var extra = {};
-        if (subscription.provider === 'opencode-go') {
+        if (subscription.monthly_usd === 0 &&
+            (subscription.provider === 'openai' || subscription.provider === 'opencode')) {
+          allowanceUsd = null;
+          bindingCap = 'free_plan';
+          allowanceSource = providerCatalog.name + ' ' + subscription.plan_name +
+            ': $0 subscription fee; unmetered (unpublished limits not modeled)';
+          extra.unmetered = true;
+        } else if (subscription.provider === 'opencode-go') {
           var monthlyLimit = model.monthly_allowances && model.monthly_allowances[subscription.allowance_key];
           if (!monthlyLimit) {
             skipped.push({ model_id: model.model_id, reason: 'no monthly allowance for plan ' + subscription.plan });
@@ -243,8 +255,10 @@
         } else {
           fail('No pricing logic for provider ' + subscription.provider);
         }
-        if (!(allowanceUsd > 0)) fail('computed allowance must be > 0 for ' + model.model_id);
-        var costRaw = fee * model.aa_cost_per_task / allowanceUsd;
+        if (allowanceUsd !== null && !(allowanceUsd > 0)) {
+          fail('computed allowance must be > 0 for ' + model.model_id);
+        }
+        var costRaw = allowanceUsd === null ? 0 : fee * model.aa_cost_per_task / allowanceUsd;
         rows.push({
           provider: subscription.provider,
           provider_name: providerCatalog.name,
@@ -401,18 +415,20 @@
     var xMin = Infinity;
     var xMax = -Infinity;
     rows.forEach(function (row, index) {
-      var pointCost = Math.max(row.cost_raw, 1e-12);
+      var unmetered = row.allowance_usd === null || row.binding_cap === 'free_plan';
       var assumed = row.binding_cap === 'assumed_1:1';
-      var sigma = Math.sqrt(
+      var sigma = unmetered ? 0 : Math.sqrt(
         cfg.sigma_log_cost * cfg.sigma_log_cost +
         (assumed ? cfg.sigma_log_assumed_allowance * cfg.sigma_log_assumed_allowance : 0)
       );
       sigmas[index] = sigma;
+      if (unmetered || !(row.cost_raw > 0)) return;
+      var pointCost = row.cost_raw;
       xMin = Math.min(xMin, pointCost * Math.exp(-UNCERTAINTY_DOMAIN_SIGMAS * sigma));
       xMax = Math.max(xMax, pointCost * Math.exp(UNCERTAINTY_DOMAIN_SIGMAS * sigma));
     });
     if (!(isFinite(xMin) && isFinite(xMax) && xMin > 0)) {
-      xMin = 1e-6;
+      xMin = 1e-4;
       xMax = 1;
     }
     if (!(xMax > xMin)) {
@@ -451,8 +467,9 @@
         var zIntel = radius * Math.cos(theta);
         var zCost = radius * Math.sin(theta);
         sampledIntel[m] = rows[m].intelligence + cfg.sigma_intelligence * zIntel;
+        var unmeteredDraw = rows[m].allowance_usd === null || rows[m].binding_cap === 'free_plan';
         var point = Math.max(rows[m].cost_raw, 1e-12);
-        sampledCost[m] = point * Math.exp(sigmas[m] * zCost);
+        sampledCost[m] = unmeteredDraw ? 0 : point * Math.exp(sigmas[m] * zCost);
       }
       order.sort(compareSampled);
       var bestIntel = -Infinity;
@@ -624,31 +641,286 @@
     };
   }
 
+  function normalizeReserveFraction(options) {
+    if (!options || options.reserve_fraction === undefined || options.reserve_fraction === null) return 0;
+    var reserve = finiteNumber(options.reserve_fraction, 'reserve_fraction');
+    if (reserve < 0 || reserve >= 1) fail('reserve_fraction must be >= 0 and < 1');
+    return reserve;
+  }
+
+  function horizonWindowKey(horizon) {
+    var key = horizon && horizon.key;
+    if (key === '5h' || key === 'week' || key === 'month') return key;
+    return null;
+  }
+
+  function validateUsedMap(usedMap, name, knownIds) {
+    if (typeof usedMap !== 'object' || Array.isArray(usedMap)) {
+      fail(name + ' must be an object keyed by model_id');
+    }
+    Object.keys(usedMap).forEach(function (modelId) {
+      if (!knownIds[modelId]) fail(name + " has unknown model_id '" + modelId + "'");
+      var amount = finiteNumber(usedMap[modelId], name + '.' + modelId);
+      if (amount < 0) fail('usage_state amount must be >= 0 for ' + modelId);
+    });
+  }
+
+  // Portable usage_state v1: group rows by subscription so usage is shared
+  // across models (consumed fraction = sum of used_i / allowance_i), with
+  // provider pct > per-window map > legacy map precedence per subscription.
+  function prepareUsage(built, usageState, reserveFraction) {
+    if (typeof usageState !== 'object' || Array.isArray(usageState)) fail('usage_state must be an object');
+
+    var knownIds = {};
+    built.rows.forEach(function (row) { knownIds[row.model_id] = row; });
+
+    var usedMap = usageState.used_allowance_usd || {};
+    validateUsedMap(usedMap, 'usage_state.used_allowance_usd', knownIds);
+
+    if (usageState.version !== undefined && usageState.version !== 1) {
+      fail('usage_state.version must be 1 when provided');
+    }
+
+    var windowsInput = usageState.windows;
+    if (windowsInput !== undefined && windowsInput !== null) {
+      if (typeof windowsInput !== 'object' || Array.isArray(windowsInput)) fail('usage_state.windows must be an object');
+      Object.keys(windowsInput).forEach(function (windowKey) {
+        if (windowKey !== '5h' && windowKey !== 'week' && windowKey !== 'month') {
+          fail("usage_state.windows has unknown window '" + windowKey + "'");
+        }
+        var windowEntry = windowsInput[windowKey];
+        if (!windowEntry || typeof windowEntry !== 'object' || Array.isArray(windowEntry)) {
+          fail('usage_state.windows.' + windowKey + ' must be an object');
+        }
+        if (windowEntry.used_allowance_usd !== undefined && windowEntry.used_allowance_usd !== null) {
+          validateUsedMap(
+            windowEntry.used_allowance_usd,
+            'usage_state.windows.' + windowKey + '.used_allowance_usd',
+            knownIds
+          );
+        }
+      });
+    }
+
+    var subscriptionsInput = usageState.subscriptions;
+    var knownSubscriptionKeys = {};
+    built.subscriptions.forEach(function (subscription) {
+      knownSubscriptionKeys[subscription.provider + '/' + subscription.plan] = true;
+    });
+    if (subscriptionsInput !== undefined && subscriptionsInput !== null) {
+      if (typeof subscriptionsInput !== 'object' || Array.isArray(subscriptionsInput)) {
+        fail('usage_state.subscriptions must be an object keyed by provider/plan');
+      }
+      Object.keys(subscriptionsInput).forEach(function (subscriptionKey) {
+        var prefix = 'usage_state.subscriptions.' + subscriptionKey;
+        if (!knownSubscriptionKeys[subscriptionKey]) {
+          fail("usage_state.subscriptions has unknown subscription key '" + subscriptionKey + "'");
+        }
+        var subEntry = subscriptionsInput[subscriptionKey];
+        if (!subEntry || typeof subEntry !== 'object' || Array.isArray(subEntry)) {
+          fail(prefix + ' must be an object');
+        }
+        if (subEntry.source !== undefined && subEntry.source !== null && typeof subEntry.source !== 'string') {
+          fail(prefix + '.source must be a string');
+        }
+        if (subEntry.coverage !== undefined && subEntry.coverage !== null && typeof subEntry.coverage !== 'string') {
+          fail(prefix + '.coverage must be a string');
+        }
+        if (subEntry.observed_usd !== undefined && subEntry.observed_usd !== null) {
+          var observed = finiteNumber(subEntry.observed_usd, prefix + '.observed_usd');
+          if (observed < 0) fail(prefix + '.observed_usd must be >= 0');
+        }
+        if (subEntry.exhausted_models !== undefined && subEntry.exhausted_models !== null) {
+          if (!Array.isArray(subEntry.exhausted_models)) fail(prefix + '.exhausted_models must be an array');
+          subEntry.exhausted_models.forEach(function (modelId) {
+            if (!knownIds[String(modelId)]) {
+              fail(prefix + ".exhausted_models has unknown model_id '" + modelId + "'");
+            }
+          });
+        }
+        if (subEntry.windows !== undefined && subEntry.windows !== null) {
+          if (typeof subEntry.windows !== 'object' || Array.isArray(subEntry.windows)) {
+            fail(prefix + '.windows must be an object');
+          }
+          Object.keys(subEntry.windows).forEach(function (windowKey) {
+            if (windowKey !== '5h' && windowKey !== 'week' && windowKey !== 'month') {
+              fail(prefix + ".windows has unknown window '" + windowKey + "'");
+            }
+            var windowEntry = subEntry.windows[windowKey];
+            if (!windowEntry || typeof windowEntry !== 'object' || Array.isArray(windowEntry)) {
+              fail(prefix + '.windows.' + windowKey + ' must be an object');
+            }
+            if (windowEntry.used_pct !== undefined && windowEntry.used_pct !== null) {
+              var pct = finiteNumber(windowEntry.used_pct, prefix + '.windows.' + windowKey + '.used_pct');
+              if (pct < 0 || pct > 100) fail(prefix + '.windows.' + windowKey + '.used_pct must be between 0 and 100');
+            }
+          });
+        }
+      });
+    }
+
+    var exhaustedIds = usageState.exhausted_model_ids;
+    if (exhaustedIds !== undefined && exhaustedIds !== null) {
+      if (!Array.isArray(exhaustedIds)) fail('usage_state.exhausted_model_ids must be an array');
+      exhaustedIds.forEach(function (modelId) {
+        if (!knownIds[String(modelId)]) {
+          fail("usage_state.exhausted_model_ids has unknown model_id '" + modelId + "'");
+        }
+      });
+    }
+
+    var marked = {};
+    (exhaustedIds || []).forEach(function (modelId) { marked[String(modelId)] = true; });
+    if (subscriptionsInput) {
+      Object.keys(subscriptionsInput).forEach(function (subscriptionKey) {
+        var subEntry = subscriptionsInput[subscriptionKey];
+        if (subEntry && Array.isArray(subEntry.exhausted_models)) {
+          subEntry.exhausted_models.forEach(function (modelId) { marked[String(modelId)] = true; });
+        }
+      });
+    }
+
+    function applyGroup(group) {
+      group.rows.forEach(function (row) {
+        var isMarked = !!row._marked_exhausted;
+        if (row.allowance_usd === null || row.allowance_usd === undefined) {
+          row.remaining_allowance_usd = isMarked ? 0 : null;
+          row._usable_remaining_allowance_usd = isMarked ? 0 : null;
+          row.exhausted = isMarked;
+          row.remaining_cost_raw = isMarked ? null : 0;
+        } else {
+          var remaining = isMarked ? 0 : row.allowance_usd * Math.max(0, 1 - group.fraction);
+          row.remaining_allowance_usd = remaining;
+          var usable = isMarked ? 0 : Math.max(0, remaining - reserveFraction * row.allowance_usd);
+          row._usable_remaining_allowance_usd = usable;
+          row.exhausted = isMarked || remaining <= 1e-9;
+          row.remaining_cost_raw = usable <= 1e-9
+            ? null
+            : row.subscription_fee_usd * row.aa_list_cost_per_task / usable;
+        }
+      });
+    }
+
+    var groups = {};
+    var warnings = [];
+    built.rows.forEach(function (row) {
+      row._marked_exhausted = !!marked[row.model_id];
+      var key = row.subscription_key;
+      if (!groups[key]) {
+        groups[key] = {
+          key: key,
+          provider: row.provider,
+          plan: row.plan,
+          rows: [],
+          fraction: 0,
+          coverage: 'assumed_zero',
+          source: null
+        };
+      }
+      groups[key].rows.push(row);
+    });
+
+    var mappedWindow = horizonWindowKey(built.horizon);
+    Object.keys(groups).forEach(function (key) {
+      var group = groups[key];
+      var slashKey = group.provider + '/' + group.plan;
+      var subEntry = subscriptionsInput && subscriptionsInput[slashKey]
+        ? subscriptionsInput[slashKey]
+        : null;
+      group.source = subEntry && typeof subEntry.source === 'string' ? subEntry.source : null;
+
+      var providerPct = null;
+      if (mappedWindow && subEntry && subEntry.windows && subEntry.windows[mappedWindow] &&
+          subEntry.windows[mappedWindow].used_pct !== undefined &&
+          subEntry.windows[mappedWindow].used_pct !== null) {
+        providerPct = finiteNumber(
+          subEntry.windows[mappedWindow].used_pct,
+          'usage_state.subscriptions.' + slashKey + '.windows.' + mappedWindow + '.used_pct'
+        );
+      }
+
+      var windowMap = null;
+      if (mappedWindow && windowsInput && windowsInput[mappedWindow] &&
+          windowsInput[mappedWindow].used_allowance_usd) {
+        var candidate = windowsInput[mappedWindow].used_allowance_usd;
+        var hasWindow = false;
+        group.rows.forEach(function (row) {
+          if (Object.prototype.hasOwnProperty.call(candidate, row.model_id)) hasWindow = true;
+        });
+        if (hasWindow) windowMap = candidate;
+      }
+
+      var hasLegacy = false;
+      group.rows.forEach(function (row) {
+        if (Object.prototype.hasOwnProperty.call(usedMap, row.model_id)) hasLegacy = true;
+      });
+
+      if (providerPct !== null) {
+        group.fraction = Math.min(1, Math.max(0, providerPct / 100));
+        group.coverage = 'provider';
+        group.rows.forEach(function (row) {
+          row.spent_allowance_usd = row.allowance_usd === null || row.allowance_usd === undefined
+            ? 0
+            : group.fraction * row.allowance_usd;
+        });
+      } else if (windowMap || hasLegacy) {
+        var chosen = windowMap || usedMap;
+        group.coverage = 'local_estimate';
+        var fraction = 0;
+        group.rows.forEach(function (row) {
+          var metered = !(row.allowance_usd === null || row.allowance_usd === undefined);
+          var spent = metered ? Number(chosen[row.model_id] || 0) : 0;
+          row.spent_allowance_usd = spent;
+          if (metered && row.allowance_usd > 0) fraction += spent / row.allowance_usd;
+        });
+        group.fraction = fraction;
+      } else {
+        group.coverage = usageState.version === 1 && subEntry && subEntry.coverage === 'unknown'
+          ? 'unknown'
+          : 'assumed_zero';
+        group.fraction = 0;
+        group.rows.forEach(function (row) { row.spent_allowance_usd = 0; });
+      }
+
+      group.rows.forEach(function (row) {
+        row.usage_coverage = group.coverage;
+        row.usage_source = group.source;
+      });
+      applyGroup(group);
+      if (group.coverage === 'unknown') {
+        warnings.push(slashKey + ': usage unknown, treated as zero consumed');
+      }
+    });
+
+    var echoUsageState = { used_allowance_usd: usedMap };
+    if (usageState.version !== undefined) echoUsageState.version = usageState.version;
+    if (subscriptionsInput !== undefined && subscriptionsInput !== null) {
+      echoUsageState.subscriptions = subscriptionsInput;
+    }
+    if (windowsInput !== undefined && windowsInput !== null) echoUsageState.windows = windowsInput;
+    if (exhaustedIds !== undefined && exhaustedIds !== null) {
+      echoUsageState.exhausted_model_ids = exhaustedIds;
+    }
+
+    return {
+      reserve_fraction: reserveFraction,
+      warnings: warnings,
+      echo: echoUsageState,
+      groups: groups,
+      applyGroup: applyGroup,
+      groupForRow: function (row) { return groups[row.subscription_key]; }
+    };
+  }
+
   function planUsage(snapshot, options) {
     options = options || {};
     var built = buildRawRows(snapshot, options);
     var usageState = options.usage_state || {};
-    if (typeof usageState !== 'object' || Array.isArray(usageState)) fail('usage_state must be an object');
-    var usedMap = usageState.used_allowance_usd || {};
-    if (typeof usedMap !== 'object' || Array.isArray(usedMap)) fail('usage_state.used_allowance_usd must be an object keyed by model_id');
+    var reserveFraction = normalizeReserveFraction(options);
+    var usageInfo = prepareUsage(built, usageState, reserveFraction);
 
     var knownIds = {};
     built.rows.forEach(function (row) { knownIds[row.model_id] = row; });
-    Object.keys(usedMap).forEach(function (modelId) {
-      if (!knownIds[modelId]) fail("usage_state.used_allowance_usd has unknown model_id '" + modelId + "'");
-      var amount = finiteNumber(usedMap[modelId], 'usage_state.used_allowance_usd.' + modelId);
-      if (amount < 0) fail('usage_state amount must be >= 0 for ' + modelId);
-    });
-
-    built.rows.forEach(function (row) {
-      var spent = Number(usedMap[row.model_id] || 0);
-      row.spent_allowance_usd = spent;
-      row.remaining_allowance_usd = Math.max(0, row.allowance_usd - spent);
-      row.exhausted = row.remaining_allowance_usd <= 1e-9;
-      row.remaining_cost_raw = row.exhausted
-        ? null
-        : row.subscription_fee_usd * row.aa_list_cost_per_task / row.remaining_allowance_usd;
-    });
 
     var plannedTasks = options.planned_tasks || [];
     if (!Array.isArray(plannedTasks)) fail('planned_tasks must be an array');
@@ -663,17 +935,19 @@
       var consumed = 0;
       var ok = true;
       var shortfall = 0;
-      if (row.remaining_allowance_usd + 1e-9 >= needed) {
+      var unmeteredPlan = row.allowance_usd === null;
+      if (unmeteredPlan) {
+        needed = 0;
+        if (row._marked_exhausted) ok = false;
+      } else if (!row._marked_exhausted && row._usable_remaining_allowance_usd + 1e-9 >= needed) {
         consumed = needed;
-        row.remaining_allowance_usd -= needed;
+        var group = usageInfo.groupForRow(row);
+        group.fraction += needed / row.allowance_usd;
+        usageInfo.applyGroup(group);
       } else {
         ok = false;
-        shortfall = needed - row.remaining_allowance_usd;
+        shortfall = needed - row._usable_remaining_allowance_usd;
       }
-      row.exhausted = row.remaining_allowance_usd <= 1e-9;
-      row.remaining_cost_raw = row.exhausted
-        ? null
-        : row.subscription_fee_usd * row.aa_list_cost_per_task / row.remaining_allowance_usd;
       return {
         label: task.label ? String(task.label) : null,
         model_id: modelId,
@@ -697,18 +971,28 @@
       var pub = publicRow(row);
       pub.used_allowance_usd = round(row.spent_allowance_usd, 2);
       pub.remaining_allowance_usd = round(row.remaining_allowance_usd, 2);
-      pub.remaining_equivalent_tasks = Math.floor((row.remaining_allowance_usd + 1e-9) / row.aa_list_cost_per_task);
+      pub.remaining_equivalent_tasks = row.allowance_usd === null
+        ? null
+        : Math.floor((row.remaining_allowance_usd + 1e-9) / row.aa_list_cost_per_task);
       pub.remaining_cost_per_task = row.remaining_cost_raw === null ? null : round(row.remaining_cost_raw, 4);
       pub.exhausted = row.exhausted;
+      pub.usage_coverage = row.usage_coverage;
+      pub.usage_source = row.usage_source || null;
+      pub.usable_remaining_allowance_usd = round(row._usable_remaining_allowance_usd, 2);
       return pub;
     });
     var frontier = remainingFrontier.map(function (row) {
       var pub = publicRow(row);
       pub.used_allowance_usd = round(row.spent_allowance_usd, 4);
       pub.remaining_allowance_usd = round(row.remaining_allowance_usd, 4);
-      pub.remaining_equivalent_tasks = Math.floor((row.remaining_allowance_usd + 1e-9) / row.aa_list_cost_per_task);
+      pub.remaining_equivalent_tasks = row.allowance_usd === null
+        ? null
+        : Math.floor((row.remaining_allowance_usd + 1e-9) / row.aa_list_cost_per_task);
       pub.remaining_cost_per_task = row.remaining_cost_raw === null ? null : round(row.remaining_cost_raw, 4);
       pub.exhausted = row.exhausted;
+      pub.usage_coverage = row.usage_coverage;
+      pub.usage_source = row.usage_source || null;
+      pub.usable_remaining_allowance_usd = round(row._usable_remaining_allowance_usd, 4);
       return pub;
     });
     var okCount = taskResults.filter(function (task) { return task.ok; }).length;
@@ -725,7 +1009,9 @@
         days: round(built.horizon.days, 4)
       },
       subscriptions: built.subscriptions.map(publicSubscription),
-      usage_state: { used_allowance_usd: usedMap },
+      usage_state: usageInfo.echo,
+      usage_warnings: usageInfo.warnings,
+      reserve_fraction: reserveFraction,
       planned_tasks: taskResults,
       planned_tasks_ok: okCount === taskResults.length,
       models: models,
@@ -811,17 +1097,8 @@
     var built = buildRawRows(snapshot, options);
 
     var usageState = options.usage_state || {};
-    if (typeof usageState !== 'object' || Array.isArray(usageState)) fail('usage_state must be an object');
-    var usedMap = usageState.used_allowance_usd || {};
-    if (typeof usedMap !== 'object' || Array.isArray(usedMap)) fail('usage_state.used_allowance_usd must be an object keyed by model_id');
-
-    var knownIds = {};
-    built.rows.forEach(function (row) { knownIds[row.model_id] = row; });
-    Object.keys(usedMap).forEach(function (modelId) {
-      if (!knownIds[modelId]) fail("usage_state.used_allowance_usd has unknown model_id '" + modelId + "'");
-      var amount = finiteNumber(usedMap[modelId], 'usage_state.used_allowance_usd.' + modelId);
-      if (amount < 0) fail('usage_state amount must be >= 0 for ' + modelId);
-    });
+    var reserveFraction = normalizeReserveFraction(options);
+    var usageInfo = prepareUsage(built, usageState, reserveFraction);
 
     var snapshotById = {};
     (snapshot.models || []).forEach(function (model) {
@@ -833,12 +1110,12 @@
 
     built.rows.forEach(function (row) {
       var snap = snapshotById[row.model_id] || {};
-      var spent = Number(usedMap[row.model_id] || 0);
       var allowanceUsd = row.allowance_usd;
-      var remainingAllowanceUsd = allowanceUsd === null || allowanceUsd === undefined
-        ? null
-        : Math.max(0, allowanceUsd - spent);
-      var exhausted = allowanceUsd !== null && allowanceUsd !== undefined && remainingAllowanceUsd <= 1e-9;
+      var remainingAllowanceUsd = row.remaining_allowance_usd;
+      var usableRemainingUsd = row._usable_remaining_allowance_usd;
+      var markedExhausted = !!row._marked_exhausted;
+      var exhausted = markedExhausted ||
+        (allowanceUsd !== null && allowanceUsd !== undefined && remainingAllowanceUsd <= 1e-9);
 
       var estimatedUsageUsd;
       if (hasTaskTokens) {
@@ -884,24 +1161,24 @@
       var requiredAllowanceUsd;
       var feasible;
       if (unmetered) {
-        effectiveTaskCost = 0;
+        effectiveTaskCost = markedExhausted ? null : 0;
         baselineEffectiveTaskCost = 0;
         requiredAllowanceUsd = 0;
-        feasible = !exhausted;
+        feasible = !markedExhausted;
       } else {
-        effectiveTaskCost = remainingAllowanceUsd > 0
-          ? row.subscription_fee_usd * estimatedUsageUsd / remainingAllowanceUsd
+        effectiveTaskCost = usableRemainingUsd > 0
+          ? row.subscription_fee_usd * estimatedUsageUsd / usableRemainingUsd
           : null;
         baselineEffectiveTaskCost = allowanceUsd > 0
           ? row.subscription_fee_usd * estimatedUsageUsd / allowanceUsd
           : null;
         requiredAllowanceUsd = estimatedUsageUsd;
-        feasible = !exhausted && remainingAllowanceUsd + 1e-9 >= estimatedUsageUsd;
+        feasible = !exhausted && usableRemainingUsd + 1e-9 >= estimatedUsageUsd;
       }
       var belowFloor = row.intelligence < qualityFloor;
       var remainingAfterUsd = unmetered
-        ? null
-        : Math.max(0, remainingAllowanceUsd - requiredAllowanceUsd);
+        ? (markedExhausted ? 0 : null)
+        : Math.max(0, usableRemainingUsd - requiredAllowanceUsd);
 
       function whySentence() {
         var parts = [];
@@ -911,7 +1188,7 @@
           parts.push('is unmetered, so the task needs no allowance');
         } else {
           parts.push(
-            'needs $' + round(requiredAllowanceUsd, 4) + ' of $' + round(remainingAllowanceUsd, 4) +
+            'needs $' + round(requiredAllowanceUsd, 4) + ' of $' + round(usableRemainingUsd, 4) +
             ' remaining allowance (of $' + round(allowanceUsd, 4) + ')'
           );
         }
@@ -1009,7 +1286,8 @@
       task: taskOut,
       quality_floor: qualityFloor,
       subscriptions: built.subscriptions.map(publicSubscription),
-      usage_state: { used_allowance_usd: usedMap },
+      usage_state: usageInfo.echo,
+      usage_warnings: usageInfo.warnings,
       recommendation: recommendation,
       feasible: eligible,
       rejected: rejected,

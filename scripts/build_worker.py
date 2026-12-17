@@ -28,21 +28,37 @@ def main() -> int:
         "snapshot_json": SITE / "snapshot.json",
     }
     worker_path = ROOT / "worker" / "worker.js"
+    skill_md = ROOT / "skills" / "paretofront" / "SKILL.md"
+    skill_route_py = ROOT / "skills" / "paretofront" / "scripts" / "route.py"
+    # scripts/usage_state.py is the single-source collector, served as the
+    # skill's bundled copy at skills/paretofront/scripts/usage_state.py.
+    skill_usage_py = ROOT / "scripts" / "usage_state.py"
+    skill_files = {
+        "skill_md": skill_md,
+        "skill_route_py": skill_route_py,
+        "skill_usage_py": skill_usage_py,
+    }
 
-    missing = [p for p in [*files.values(), worker_path] if not p.exists()]
+    missing = [
+        p
+        for p in [*files.values(), worker_path, *skill_files.values()]
+        if not p.exists()
+    ]
     if missing:
         print("error: missing required input file(s):", file=sys.stderr)
         for path in missing:
             print(f"  - {path.relative_to(ROOT)}", file=sys.stderr)
         print(
             "All of site/index.html, site/math.html, site/styles.css, site/core.js, "
-            "site/app.js, site/snapshot.json and worker/worker.js must "
-            "exist before building.",
+            "site/app.js, site/snapshot.json, worker/worker.js, "
+            "skills/paretofront/SKILL.md, skills/paretofront/scripts/route.py "
+            "and scripts/usage_state.py must exist before building.",
             file=sys.stderr,
         )
         return 1
 
     contents = {key: read_text(path) for key, path in files.items()}
+    skill_contents = {key: read_text(path) for key, path in skill_files.items()}
     worker_js = read_text(worker_path)
 
     try:
@@ -51,6 +67,23 @@ def main() -> int:
         print(f"error: site/snapshot.json is not valid JSON: {exc}", file=sys.stderr)
         return 1
 
+    # Increment version when skill files change so OpenCode refetches them.
+    skill_index = {
+        "skills": [
+            {
+                "name": "paretofront",
+                "version": "1",
+                "files": [
+                    "SKILL.md",
+                    "paretofront.md",
+                    "scripts/route.py",
+                    "scripts/usage_state.py",
+                ],
+            }
+        ]
+    }
+    skill_index_json = json.dumps(skill_index, ensure_ascii=False)
+
     embedded = {
         "index_html": contents["index_html"],
         "math_html": contents["math_html"],
@@ -58,6 +91,10 @@ def main() -> int:
         "core_js": contents["core_js"],
         "app_js": contents["app_js"],
         "snapshot_json": contents["snapshot_json"],
+        "skill_md": skill_contents["skill_md"],
+        "skill_route_py": skill_contents["skill_route_py"],
+        "skill_usage_py": skill_contents["skill_usage_py"],
+        "skill_index_json": skill_index_json,
     }
 
     bundle = "\n".join(

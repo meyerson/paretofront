@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-17T12:00:00Z",
+  "used_allowance_usd": {
+    "opencode-go/glm-5.3": 6.42,
+    "opencode-go/deepseek-v4.1-flash": 1.83,
+    "openai/gpt-5-6-sol": 12.08
+  },
+  "subscriptions": {
+    "opencode-go/go": {
+      "provider": "opencode-go",
+      "plan": "go",
+      "source": "provider",
+      "coverage": "provider_reported",
+      "observed_at": "2026-12-17T11:59:00Z",
+      "observed_usd": 8.25,
+      "windows": {
+        "5h": {
+          "pct_used": 42.0,
+          "observed_usd": 1.1,
+          "resets_at": "2026-12-17T16:00:00Z"
+        },
+        "week": {
+          "pct_used": 63.5,
+          "observed_usd": 8.25,
+          "resets_at": "2026-12-21T00:00:00Z"
+        },
+        "month": {
+          "pct_used": 31.0,
+          "observed_usd": 8.25,
+          "resets_at": "2027-01-01T00:00:00Z"
+        }
+      }
+    },
+    "openai/pro-200": {
+      "provider": "openai",
+      "plan": "pro-200",
+      "source": "local_estimate",
+      "coverage": "local_estimate",
+      "observed_at": "2026-12-17T11:58:00Z",
+      "observed_usd": 12.08,
+      "windows": {
+        "5h": {
+          "pct_used": null,
+          "observed_usd": 2.4,
+          "resets_at": null
+        },
+        "week": {
+          "pct_used": null,
+          "observed_usd": 12.08,
+          "resets_at": null
+        },
+        "month": {
+          "pct_used": null,
+          "observed_usd": 12.08,
+          "resets_at": null
+        }
+      }
+    },
+    "anthropic/max-5x": {
+      "provider": "anthropic",
+      "plan": "max-5x",
+      "source": "unknown",
+      "coverage": "unknown",
+      "observed_at": null,
+      "observed_usd": null,
+      "windows": {}
+    }
+  },
+  "windows": {
+    "5h": {
+      "pct_used": 42.0
+    },
+    "week": {
+      "pct_used": 63.5
+    },
+    "month": {
+      "pct_used": 31.0
+    }
+  }
+}

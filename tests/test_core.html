@@ -145,7 +145,7 @@
     horizon: 'week',
     subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
     as_of: '2026-01-01T00:00:00Z',
-    usage_state: { used_allowance_usd: { 'opencode-go/cheap': 50 } },
+    usage_state: { used_allowance_usd: { 'opencode-go/cheap': 10 }, exhausted_model_ids: ['opencode-go/cheap'] },
     planned_tasks: [
       { label: 'fits', model_id: 'opencode-go/strong', count: 1 },
       { label: 'exhausted', model_id: 'opencode-go/cheap', count: 1 }
@@ -162,6 +162,169 @@
   check('plan: overall not ok', planned.planned_tasks_ok === false);
   check('plan: exhausted model off remaining frontier',
     planned.frontier.every(function (m) { return m.model_id !== 'opencode-go/cheap'; }));
+
+  // Portable usage_state v1 (prepareUsage): shared allowance fraction,
+  // provider pct > windows map > legacy map precedence, reserve_fraction,
+  // exhausted_model_ids, and unknown-coverage warnings.
+  var snapshotV1 = JSON.parse(JSON.stringify(snapshot));
+  snapshotV1.models.forEach(function (m) {
+    if (m.model_id === 'opencode-go/cheap') m.monthly_allowances = { go: 15 };
+    if (m.model_id === 'opencode-go/strong') m.monthly_allowances = { go: 60 };
+  });
+  function byModelId(result) {
+    var map = {};
+    result.models.forEach(function (m) { map[m.model_id] = m; });
+    return map;
+  }
+
+  // (1) Shared fraction: used 1.5/15 + 6/60 = 0.2 consumed for the whole
+  // opencode-go/go group, so both models keep 80% of their own allowance.
+  var v1Shared = ParetoCore.planUsage(snapshotV1, {
+    horizon: 'month',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    usage_state: { used_allowance_usd: { 'opencode-go/cheap': 1.5, 'opencode-go/strong': 6 } }
+  });
+  var v1SharedById = byModelId(v1Shared);
+  check('v1 shared fraction: cheap keeps 80% of $15 allowance ($12)',
+    eq(v1SharedById['opencode-go/cheap'].remaining_allowance_usd, 12));
+  check('v1 shared fraction: strong keeps 80% of $60 allowance ($48)',
+    eq(v1SharedById['opencode-go/strong'].remaining_allowance_usd, 48));
+  check('v1 shared fraction: remaining_equivalent_tasks scale with shared remaining',
+    eq(v1SharedById['opencode-go/cheap'].remaining_equivalent_tasks, 120) &&
+    eq(v1SharedById['opencode-go/strong'].remaining_equivalent_tasks, 48));
+
+  // (2) Provider pct override: windows.month.used_pct 90 leaves 10% at
+  // month horizon regardless of the legacy used map.
+  var v1Provider = ParetoCore.planUsage(snapshot, {
+    horizon: 'month',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    usage_state: {
+      version: 1,
+      used_allowance_usd: { 'opencode-go/cheap': 10 },
+      subscriptions: {
+        'opencode-go/go': {
+          source: 'provider', coverage: 'complete',
+          windows: { month: { used_pct: 90 } }
+        }
+      }
+    }
+  });
+  var v1ProviderById = byModelId(v1Provider);
+  check('v1 provider pct override: used_pct 90 leaves 10% despite legacy used',
+    eq(v1ProviderById['opencode-go/cheap'].remaining_allowance_usd, 10));
+  check('v1 provider pct override: coverage and source recorded on rows',
+    v1ProviderById['opencode-go/cheap'].usage_coverage === 'provider' &&
+    v1ProviderById['opencode-go/cheap'].usage_source === 'provider');
+
+  // (3) Windows map precedence: windows.week beats legacy used_allowance_usd.
+  var v1Window = ParetoCore.planUsage(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    usage_state: {
+      version: 1,
+      used_allowance_usd: { 'opencode-go/strong': 49 },
+      windows: { week: { used_allowance_usd: { 'opencode-go/strong': 5 } } }
+    }
+  });
+  var v1WindowById = byModelId(v1Window);
+  check('v1 windows map precedence: week windows used beats legacy (remaining $45 of $50)',
+    eq(v1WindowById['opencode-go/strong'].remaining_allowance_usd, 45) &&
+    v1WindowById['opencode-go/strong'].usage_coverage === 'local_estimate');
+
+  // (4) reserve_fraction 0.5: usable remaining is halved, so a task that
+  // fits in raw remaining ($30 of $50) but not usable remaining ($25) is
+  // infeasible in routeTask.
+  var v1ReservePlan = ParetoCore.planUsage(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    reserve_fraction: 0.5
+  });
+  var v1ReservePlanById = byModelId(v1ReservePlan);
+  check('v1 reserve_fraction 0.5: usable remaining halved in planUsage',
+    eq(v1ReservePlanById['opencode-go/strong'].remaining_allowance_usd, 50) &&
+    eq(v1ReservePlanById['opencode-go/strong'].usable_remaining_allowance_usd, 25));
+  var v1ReserveControl = null;
+  try {
+    v1ReserveControl = ParetoCore.routeTask(snapshot, {
+      horizon: 'week',
+      subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+      quality_floor: 40,
+      task_units: 30
+    });
+  } catch (e) { v1ReserveControl = null; }
+  check('v1 reserve control: task_units 30 fits without reserve',
+    !!v1ReserveControl && !!v1ReserveControl.recommendation &&
+    v1ReserveControl.recommendation.model_id === 'opencode-go/strong');
+  var v1ReserveRouted = null;
+  try {
+    v1ReserveRouted = ParetoCore.routeTask(snapshot, {
+      horizon: 'week',
+      subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+      quality_floor: 40,
+      task_units: 30,
+      reserve_fraction: 0.5
+    });
+  } catch (e) { v1ReserveRouted = null; }
+  check('v1 reserve_fraction 0.5: task fitting raw remaining but not usable is rejected in routeTask',
+    !!v1ReserveRouted && v1ReserveRouted.recommendation === null &&
+    v1ReserveRouted.rejected.some(function (r) {
+      return r.model_id === 'opencode-go/strong' && r.reason === 'insufficient_allowance';
+    }) &&
+    !v1ReserveRouted.feasible.some(function (f) { return f.model_id === 'opencode-go/strong'; }));
+
+  // (5) exhausted_model_ids rejects the listed model outright.
+  var v1ExhaustedPlan = ParetoCore.planUsage(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'opencode-go', plan: 'go' }],
+    usage_state: { version: 1, exhausted_model_ids: ['opencode-go/strong'] }
+  });
+  var v1ExhaustedPlanById = byModelId(v1ExhaustedPlan);
+  check('v1 exhausted_model_ids: listed model exhausted in planUsage despite full allowance',
+    v1ExhaustedPlanById['opencode-go/strong'].exhausted === true &&
+    eq(v1ExhaustedPlanById['opencode-go/strong'].remaining_allowance_usd, 0));
+  var v1ExhaustedRouted = null;
+  try {
+    v1ExhaustedRouted = ParetoCore.routeTask(snapshot, {
+      horizon: 'week',
+      subscriptions: [
+        { provider: 'opencode-go', plan: 'go' },
+        { provider: 'openai', plan: 'pro-200' }
+      ],
+      quality_floor: 40,
+      usage_state: { version: 1, exhausted_model_ids: ['opencode-go/strong'] }
+    });
+  } catch (e) { v1ExhaustedRouted = null; }
+  check('v1 exhausted_model_ids: routeTask rejects listed model with exhausted reason',
+    !!v1ExhaustedRouted &&
+    v1ExhaustedRouted.rejected.some(function (r) {
+      return r.model_id === 'opencode-go/strong' && r.reason.indexOf('exhausted') !== -1;
+    }) &&
+    !v1ExhaustedRouted.feasible.some(function (f) { return f.model_id === 'opencode-go/strong'; }));
+
+  // (6) Unknown coverage with no usage evidence surfaces a warning.
+  var v1UnknownState = {
+    version: 1,
+    subscriptions: { 'openai/pro-200': { coverage: 'unknown' } }
+  };
+  var v1UnknownPlan = ParetoCore.planUsage(snapshot, {
+    horizon: 'week',
+    subscriptions: [{ provider: 'openai', plan: 'pro-200' }],
+    usage_state: v1UnknownState
+  });
+  check('v1 unknown coverage: planUsage usage_warnings mentions openai/pro-200',
+    !!v1UnknownPlan.usage_warnings &&
+    v1UnknownPlan.usage_warnings.some(function (w) { return w.indexOf('openai/pro-200') !== -1; }));
+  var v1UnknownRouted = null;
+  try {
+    v1UnknownRouted = ParetoCore.routeTask(snapshot, {
+      horizon: 'week',
+      subscriptions: [{ provider: 'openai', plan: 'pro-200' }],
+      usage_state: v1UnknownState
+    });
+  } catch (e) { v1UnknownRouted = null; }
+  check('v1 unknown coverage: routeTask usage_warnings mentions openai/pro-200',
+    !!v1UnknownRouted && !!v1UnknownRouted.usage_warnings &&
+    v1UnknownRouted.usage_warnings.some(function (w) { return w.indexOf('openai/pro-200') !== -1; }));
 
   // Router: deterministic quality-floor + remaining-allowance routing
   var routed = ParetoCore.routeTask(snapshot, {

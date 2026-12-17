@@ -30,16 +30,18 @@ over the next 5 hours / week / month / quarter / year?*
    frontier envelope. The [math page](https://paretofront.net/math.html)
    documents the formulas and limits; see [Uncertainty](#uncertainty).
 5. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
-   pass `usage_state.used_allowance_usd` (allowance already spent, per
-   `model_id`) and `planned_tasks` (`model_id`, `count`, optional `label`).
-   It returns remaining allowance per model, `remaining_cost_per_task`,
-   whether planned tasks fit, and the frontier recomputed on what is left.
-   Exhausted models drop out of the remaining frontier.
+   pass a portable `usage_state` v1 object (allowance already spent, per
+   `model_id`; see [`usage_state` v1](#usage_state-v1)) and `planned_tasks`
+   (`model_id`, `count`, optional `label`). It returns remaining allowance
+   per model, `remaining_cost_per_task`, whether planned tasks fit, and the
+   frontier recomputed on what is left. Exhausted models drop out of the
+   remaining frontier.
 6. `ParetoCore.routeTask` turns the same math into a one-shot router: given
-   a `quality_floor`, a task estimate (`task_units` or `task_tokens`), and
-   `usage_state.used_allowance_usd`, it returns the cheapest feasible model
-   above the floor plus rejected alternatives and why. `scripts/usage_state.py`
-   builds `usage_state` from local OpenCode, Codex and Claude logs.
+   a `quality_floor`, a task estimate (`task_units` or `task_tokens`), and a
+   `usage_state` v1 object, it returns the cheapest feasible model above the
+   floor plus rejected alternatives and why. `scripts/usage_state.py` builds
+   `usage_state` from local OpenCode, Codex and Claude logs (and, optionally,
+   the official OpenCode Go usage endpoint).
 
 Providers and plans in the catalog:
 
@@ -76,6 +78,13 @@ effective_cost_per_task = horizon_fee_usd * aa_cost_per_task / horizon_allowance
   cost/task. Pass `weekly_allowance_usd` on the subscription to model a
   known allowance; it scales as `weekly_allowance_usd * days / 7`
   (`binding_cap: weekly_allowance_override` vs the default `assumed_1:1`).
+- **Shared subscription allowance** (`usage_state` v1): a subscription's
+  consumption fraction is `sum(used_i / allowance_i)` across its models
+  (a provider-reported window percentage overrides this); per-model
+  remaining is `remaining_i = allowance_i * (1 - fraction)`. The optional
+  `reserve_fraction` (`0 <= f < 1`) holds allowance back:
+  `usable = max(0, remaining - f * allowance)`. See
+  [`usage_state` v1](#usage_state-v1).
 
 Caveats:
 
@@ -274,16 +283,64 @@ curl -s https://paretofront.net/api/v1/route \
   prices an explicit token estimate using the model's per-million token
   prices in the snapshot (Go rows use `input_price_per_m`/`output_price_per_m`;
   OpenAI rows use `aa_*` prices; cache-read price falls back to the input price).
-- Remaining allowance per model is `max(0, allowance_usd - used)` from the
-  same `usage_state` shape as `/api/v1/plan`. Feasible means not exhausted and
-  remaining allowance >= estimated usage. Effective task cost is
+- Remaining allowance comes from the `usage_state` v1 object (same shape as
+  `/api/v1/plan`), using the precedence, shared-allowance, and
+  `reserve_fraction` rules in [`usage_state` v1](#usage_state-v1). Feasible
+  means not exhausted and remaining allowance >= estimated usage. Models in
+  `exhausted_model_ids` are rejected even if the allowance math would allow
+  them. Effective task cost is
   `subscription_fee_usd * estimated_usage_usd / remaining_allowance_usd`
   (unmetered rows, if present, cost `$0`).
 - Response: `recommendation` (or `null`), ranked `feasible` list, `rejected`
   list with `reason` (`below_quality_floor`, `exhausted`,
-  `insufficient_allowance`), `shortfall_allowance_usd`, and `summary`.
-  Ties go to higher intelligence, then name/provider. Invalid inputs or
-  unknown `usage_state` model ids fail with a clear error.
+  `insufficient_allowance`), `shortfall_allowance_usd`, `usage_warnings`
+  (when usage evidence is missing — missing usage is **not** treated as
+  zero), and `summary`. Ties go to higher intelligence, then name/provider.
+  Invalid inputs or unknown `usage_state` model ids fail with a clear error.
+
+### `usage_state` v1
+
+`usage_state` is a portable object accepted by `/api/v1/plan` and
+`/api/v1/route` (and the MCP `plan_usage` / `route_task` tools):
+
+```
+{
+  "version": 1,
+  "used_allowance_usd": {"<model_id>": <usd>},          // legacy map, retained
+  "subscriptions": {
+    "<provider>/<plan>": {
+      "source": "provider" | "local_estimate" | "unknown",
+      "coverage": "complete" | "partial" | "unknown",
+      "observed_at": "<timestamp>",
+      "observed_usd": <usd> | null,
+      "windows": {
+        "5h" | "week" | "month": {"used_pct": <pct>, "resets_at": "<timestamp>", "status": "<status>"}
+      },
+      "exhausted_models": ["<model_id>"]
+    }
+  },
+  "windows": {
+    "5h" | "week" | "month": {"since": "<timestamp>", "until": "<timestamp>", "used_allowance_usd": {"<model_id>": <usd>}}
+  },
+  "exhausted_model_ids": ["<model_id>"]
+}
+```
+
+- **Precedence** (per horizon, highest first): provider-reported percentage
+  for the horizon's window > `windows[window].used_allowance_usd` > the
+  legacy top-level `used_allowance_usd` map. Horizon mapping: `5h` -> `5h`,
+  `week` -> `week`, `month` -> `month`; `quarter` / `year` / custom horizons
+  have no window and fall through to the legacy map.
+- **Shared allowance**: a subscription's consumption fraction is
+  `sum(used_i / allowance_i)` across its models (provider percentage
+  overrides), so `remaining_i = allowance_i * (1 - fraction)`. The optional
+  `reserve_fraction` option (`0 <= f < 1`) holds allowance back:
+  `usable = max(0, remaining - f * allowance)`.
+- **`exhausted_model_ids`**: models known to be exhausted (e.g. a free-tier
+  limit hit) are rejected by routing even if the allowance math would allow
+  them.
+- Missing usage is **not** treated as zero anymore: `routeTask` reports it
+  in `usage_warnings`.
 
 ### Build `usage_state` from local logs
 
@@ -298,12 +355,25 @@ python3 scripts/usage_state.py --days 7 --pretty > usage.json
 python3 scripts/usage_state.py --days 7 | python3 -m json.tool | head
 ```
 
+```sh
+python3 scripts/usage_state.py --windows            # nested per-window maps; top-level used_allowance_usd = week window
+python3 scripts/usage_state.py --window 5h          # single window (5h | week | month)
+python3 scripts/usage_state.py --windows --go-usage # also query the official OpenCode Go usage endpoint
+```
+
 `--snapshot` defaults to `site/snapshot.json`; `--opencode-db`,
 `--codex-dir`, `--claude-dir`, `--sources opencode,codex,claude`, `--since`,
 `--until`, and `--days` override paths/windows. Missing sources are reported
 in `sources` without failing. Unmapped models (not present in the snapshot,
 e.g. OpenCode free models today) are listed per source under `unmapped` and
 excluded from `used_allowance_usd`.
+
+`--go-usage` queries the official OpenCode Go usage endpoint (needs
+`OPENCODE_GO_API_KEY`; the token is never printed). Failures degrade to
+`coverage: unknown` plus a `provider_error` entry, with exit code 0.
+Coverage per subscription: `provider` / `complete` when the Go API succeeds;
+`local_estimate` / `partial` when local logs matched; `unknown` / `unknown`
+with `observed_usd: null` when there is no evidence either way.
 
 Pricing assumptions for the scanner: cache writes are billed at the input
 token price; Codex `input_tokens` are split into cached (`cached_input_tokens`
@@ -312,6 +382,41 @@ price it falls back to the input price and notes `input_fallback` in
 `price_notes`. `usage_state` contains whole-window spend, not
 provider-enforced rolling windows; pair it with the same horizon you pass to
 `/api/v1/route` or `/api/v1/plan`.
+
+## OpenCode skill
+
+The skill lives in `skills/paretofront/` in this repo: `SKILL.md`,
+`scripts/route.py`, `scripts/usage_state.py` (a bundled copy of the collector,
+kept in sync by `scripts/build_worker.py`), and
+`references/usage-state.json`. Install it in OpenCode V2 via a remote skills
+catalog: add `"skills": ["https://paretofront.net/skills/"]` to
+`opencode.json(c)`; the catalog index at
+<https://paretofront.net/skills/index.json> lists the files. Local alternative:
+symlink the directory to `~/.config/opencode/skills/paretofront`.
+
+`scripts/route.py` modes:
+
+- `--print-usage` collects `usage_state` locally and prints only that object
+  (no network, except the optional Go query if `OPENCODE_GO_API_KEY` is set).
+- `--route` collects `usage_state` and POSTs to `/api/v1/route`, printing a
+  compact recommendation.
+
+Collector resolution order: `$PARETOFRONT_USAGE_SCRIPT` env >
+`usage_state.py` alongside `route.py` >
+`~/gits/paretofront/scripts/usage_state.py`. Default subscriptions:
+`$PARETOFRONT_SUBSCRIPTIONS` JSON, or `opencode-go/go` + `openai/pro-200`.
+
+## Thin router plugin
+
+`pareto-router.ts` (in the dotfiles OpenCode package, installed to
+`~/.config/opencode/plugins/`) only routes SUBAGENT calls automatically; it
+sends a generic label like `executor task` — never prompt text — to
+`/api/v1/route`, respects an explicitly chosen model, and never rewrites
+config/model files or blocks startup on the network. It runs the collector
+with `--windows` (plus `--go-usage` when `OPENCODE_GO_API_KEY` is set),
+passes `usage_state` v1 through, and retries once without unknown models.
+Overrides: `PARETOFRONT_SUBSCRIPTIONS` (JSON) and
+`PARETOFRONT_USAGE_SCRIPT` (path).
 
 ## MCP
 

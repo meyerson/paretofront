@@ -90,10 +90,11 @@ def _fixtures():
     }
     aa_by_slug = {
         "deepseek-v4-1-flash": _aa_row_parsed(
-            name="DeepSeek V4.1 Flash (Max)",
+            name="DeepSeek V4.1 Flash 1214 (Max)",
             intelligence=40.64,
             cost=0.857478,
             aa_input_price_per_m=0.3,
+            aa_cache_hit_price=0.003,
         ),
         "glm-5-3": _aa_row_parsed(name="GLM-5.3 (Max)", intelligence=31.55, cost=5.009265),
         "minimax-m3": None,
@@ -103,12 +104,40 @@ def _fixtures():
         "gpt-6-3-astra": _aa_row_parsed(
             name="GPT-6.3 Astra (Max)", intelligence=64.03, cost=6.130936
         ),
+        "nemotron-3-5-lightning": None,
     }
     return go_payload, aa_by_slug
 
 
+def _zen_fixture():
+    return {
+        "data": [
+            {
+                "id": "deepseek-v4.1-flash-free",
+                "type": "chat",
+                "name": "DeepSeek V4.1 Flash 1214 Free",
+                "release_date": "2026-08-01",
+                "limit": {"context": 200000, "output": 64000},
+                "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}},
+            },
+            # Mapped free model without AA data: must be skipped and reported.
+            {
+                "id": "nemotron-3.5-lightning-free",
+                "type": "chat",
+                "name": "Nemotron Lightning Free",
+                "limit": {"context": 128000, "output": 32000},
+            },
+            # Non-chat and unmapped models are ignored silently.
+            {"id": "big-pickle", "type": "chat", "name": "Big Pickle"},
+            {"id": "jev-1.13-free", "type": "decision", "name": "Jev"},
+        ]
+    }
+
+
 def test_build_snapshot_maps_go_chat_model_with_allowances_and_prices():
-    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+    snapshot = build_snapshot_mod.build_snapshot(
+        *_fixtures(), fetched_at=FETCHED_AT, zen_payload=_zen_fixture()
+    )
 
     go_models = [m for m in snapshot["models"] if m["provider"] == "opencode-go"]
     assert len(go_models) == 1
@@ -117,7 +146,7 @@ def test_build_snapshot_maps_go_chat_model_with_allowances_and_prices():
     assert model["source_id"] == "deepseek-v4.1-flash"
     assert model["name"] == "DeepSeek V4.1 Flash Fixture"
     assert model["aa_slug"] == "deepseek-v4-1-flash"
-    assert model["aa_name"] == "DeepSeek V4.1 Flash (Max)"
+    assert model["aa_name"] == "DeepSeek V4.1 Flash 1214 (Max)"
     assert model["intelligence"] == 40.64
     assert model["aa_cost_per_task"] == 0.857478
     # Only known plan keys survive, values coerced to float.
@@ -131,7 +160,9 @@ def test_build_snapshot_maps_go_chat_model_with_allowances_and_prices():
 
 
 def test_build_snapshot_skips_non_chat_missing_aa_unmapped_and_no_allowance():
-    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+    snapshot = build_snapshot_mod.build_snapshot(
+        *_fixtures(), fetched_at=FETCHED_AT, zen_payload=_zen_fixture()
+    )
 
     ids = {m["model_id"] for m in snapshot["models"]}
     assert "opencode-go/glm-5.3" not in ids  # non-chat
@@ -148,7 +179,9 @@ def test_build_snapshot_skips_non_chat_missing_aa_unmapped_and_no_allowance():
 
 
 def test_build_snapshot_maps_openai_models():
-    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+    snapshot = build_snapshot_mod.build_snapshot(
+        *_fixtures(), fetched_at=FETCHED_AT, zen_payload=_zen_fixture()
+    )
 
     openai_models = [m for m in snapshot["models"] if m["provider"] == "openai"]
     assert len(openai_models) == 1
@@ -168,11 +201,14 @@ def test_build_snapshot_maps_openai_models():
 
 
 def test_build_snapshot_envelope_schema_sources_assumptions_defaults_catalog():
-    snapshot = build_snapshot_mod.build_snapshot(*_fixtures(), fetched_at=FETCHED_AT)
+    snapshot = build_snapshot_mod.build_snapshot(
+        *_fixtures(), fetched_at=FETCHED_AT, zen_payload=_zen_fixture()
+    )
 
     assert snapshot["schema_version"] == 1
     assert snapshot["fetched_at"] == FETCHED_AT
     assert snapshot["sources"]["opencode_go_models"] == build_snapshot_mod.GO_MODELS_URL
+    assert snapshot["sources"]["opencode_zen_models"] == build_snapshot_mod.ZEN_MODELS_URL
     assert snapshot["sources"]["artificial_analysis"] == build_snapshot_mod.AA_API_URL
     assert "artificialanalysis.ai/api/v2/" in snapshot["sources"]["artificial_analysis"]
     assert snapshot["sources"]["openai_codex_pricing"] == build_snapshot_mod.CODEX_PRICING_URL
@@ -187,18 +223,51 @@ def test_build_snapshot_envelope_schema_sources_assumptions_defaults_catalog():
         {"provider": "openai", "plan": "pro-200", "monthly_usd": 200},
     ]
     providers = {p["id"]: p for p in snapshot["catalog"]["providers"]}
-    assert set(providers) == {"opencode-go", "openai"}
+    assert set(providers) == {"opencode-go", "opencode", "openai"}
     assert [p["id"] for p in providers["opencode-go"]["plans"]] == [
         "go",
         "go-plus",
         "go-teams",
     ]
     assert [p["id"] for p in providers["openai"]["plans"]] == [
+        "free",
+        "go",
+        "plus",
         "pro-100",
         "pro-200",
         "pro-500",
     ]
+    assert [p["id"] for p in providers["opencode"]["plans"]] == ["free"]
     assert providers["opencode-go"]["plans"][2]["monthly_usd"] == 20
+    assert providers["opencode"]["plans"][0]["monthly_usd"] == 0
+    free_plan = providers["openai"]["plans"][0]
+    assert free_plan["monthly_usd"] == 0
+    assert free_plan["model_ids"] == ["openai/gpt-6-luna"]
+    assert providers["openai"]["plans"][1]["monthly_usd"] == 8
+    assert providers["openai"]["plans"][2]["monthly_usd"] == 20
+
+
+def test_build_snapshot_maps_opencode_free_models_without_dollar_allowance():
+    snapshot = build_snapshot_mod.build_snapshot(
+        *_fixtures(), fetched_at=FETCHED_AT, zen_payload=_zen_fixture()
+    )
+    free_models = [m for m in snapshot["models"] if m["provider"] == "opencode"]
+    assert len(free_models) == 1
+    model = free_models[0]
+    assert model["model_id"] == "opencode/deepseek-v4.1-flash-free"
+    assert model["source_id"] == "deepseek-v4.1-flash-free"
+    assert model["name"] == "DeepSeek V4.1 Flash 1214 Free"
+    assert model["intelligence"] == 40.64
+    assert model["aa_cost_per_task"] == 0.857478
+    assert model["input_price_per_m"] == 0
+    assert model["output_price_per_m"] == 0
+    assert model["context_tokens"] == 200000
+    assert model["max_output_tokens"] == 64000
+    assert model["aa_cache_hit_price"] == 0.003
+    assert "monthly_allowances" not in model
+    skipped = {(s["model"], s["reason"]) for s in snapshot["skipped"]}
+    assert ("opencode/nemotron-3.5-lightning-free", "no AA intelligence/cost data") in skipped
+    assert not any("big-pickle" in model_id for model_id, _ in skipped)
 
 
 def test_parse_aa_api_row_extracts_intelligence_cost_and_numeric_extras():
@@ -344,7 +413,18 @@ def test_committed_snapshot_exists_and_has_expected_shape():
         for provider in snapshot["catalog"]["providers"]
         for plan in provider["plans"]
     }
-    assert {"go", "go-plus", "go-teams", "pro-100", "pro-200", "pro-500"} <= plan_ids
+    assert {
+        "free",
+        "go",
+        "plus",
+        "go-plus",
+        "go-teams",
+        "pro-100",
+        "pro-200",
+        "pro-500",
+    } <= plan_ids
+    assert "opencode" in {p["id"] for p in snapshot["catalog"]["providers"]}
+    assert snapshot["sources"].get("opencode_zen_models") == build_snapshot_mod.ZEN_MODELS_URL
     assert snapshot["sources"]
     assert snapshot["assumptions"]
     assert snapshot["defaults"]["subscriptions"]

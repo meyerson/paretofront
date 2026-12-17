@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
-"""Collect local model usage into a ParetoFront usage_state JSON object.
+"""Collect local model usage into a ParetoFront usage_state JSON object (v1).
 
 Reads best-effort token logs from OpenCode, Codex and Claude, prices them with
 the per-million token prices in a ParetoFront snapshot, and emits:
 
-    {"usage_state": {"used_allowance_usd": {"<model_id>": <usd>}}}
+    {"usage_state": {"version": 1, "used_allowance_usd": {"<model_id>": <usd>},
+                     "subscriptions": {...}, "exhausted_model_ids": []}}
 
-The result can be posted directly to /api/v1/route or /api/v1/plan. Only local
-files are read; no network calls and no secrets are printed.
+The result can be posted directly to /api/v1/route or /api/v1/plan. Existing
+output keys (generated_at, snapshot, window, usage_state.used_allowance_usd,
+totals, sources, price_notes, unmapped) are unchanged. By default only local
+files are read; ``--go-usage`` additionally fetches the authoritative OpenCode
+Go usage endpoint (the API token is never printed). ``--windows`` computes
+per-model spend for the 5h/week/month quota windows ending at ``--until`` and
+sets the top-level ``used_allowance_usd``/``window.since`` to the week window.
+
+Subscription coverage rule (deterministic): if ``--go-usage`` succeeded for
+opencode-go, that subscription is source="provider", coverage="complete".
+Otherwise, when local logs matched models of a provider, coverage is
+"partial" with source="local_estimate" (local logs may miss other machines);
+when nothing matched, coverage and source are "unknown" and observed_usd is
+null (not 0, so "no visibility" is distinguishable from "no spend").
 """
 
 from __future__ import annotations
@@ -18,6 +31,8 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +40,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SNAPSHOT = ROOT / "site" / "snapshot.json"
 DATE_SUFFIX_RE = re.compile(r"-20\d{2}-?\d{2}-?\d{2}$")
 DEFAULT_SOURCES = ("opencode", "codex", "claude")
+WINDOW_NAMES = ("5h", "week", "month")
+GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
+GO_PROVIDER = "opencode-go"
 
 
 def utc_now() -> datetime:
@@ -72,6 +90,100 @@ def parse_since_arg(text: str) -> datetime:
     return dt
 
 
+def window_start(name: str, until: datetime) -> datetime:
+    """Start (inclusive, UTC) of quota window ``name`` containing ``until``.
+
+    "5h" is the rolling window ``until`` minus 5 hours; "week" is Monday
+    00:00 UTC of ``until``'s week; "month" is day 1, 00:00 UTC.
+    """
+    if name not in WINDOW_NAMES:
+        raise ValueError(f"unknown window {name!r}: expected one of {', '.join(WINDOW_NAMES)}")
+    if not isinstance(until, datetime):
+        raise TypeError(f"window_start until must be a datetime, got {type(until).__name__}")
+    moment = until.astimezone(timezone.utc) if until.tzinfo else until.replace(tzinfo=timezone.utc)
+    if name == "5h":
+        return moment - timedelta(hours=5)
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if name == "week":
+        return midnight - timedelta(days=moment.weekday())
+    return midnight.replace(day=1)
+
+
+_GO_WINDOW_KEYS = (("rolling", "5h"), ("weekly", "week"), ("monthly", "month"))
+
+
+def parse_go_usage(payload) -> dict:
+    """Map an OpenCode Go usage payload to per-window provider usage.
+
+    Input:  {"usage": {"rolling": {...}, "weekly": {...}, "monthly": {...}}}
+    Output: {"5h": {"used_pct": ..., "status": ..., "resets_at": ...},
+             "week": {...}, "month": {...}}
+    Unknown keys are ignored. Malformed payloads (missing sections, missing
+    or non-numeric percent, percent outside 0..100) raise ValueError.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("malformed Go usage payload: top level must be an object")
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        raise ValueError("malformed Go usage payload: missing 'usage' object")
+    result: dict[str, dict] = {}
+    for source_key, window_name in _GO_WINDOW_KEYS:
+        entry = usage.get(source_key)
+        if not isinstance(entry, dict):
+            raise ValueError(f"malformed Go usage payload: missing or invalid '{source_key}' object")
+        if "percent" not in entry:
+            raise ValueError(f"malformed Go usage payload: '{source_key}' is missing 'percent'")
+        percent = entry["percent"]
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+            raise ValueError(f"malformed Go usage payload: '{source_key}.percent' must be a number")
+        used_pct = float(percent)
+        if not 0.0 <= used_pct <= 100.0:
+            raise ValueError(f"malformed Go usage payload: '{source_key}.percent' out of range 0..100")
+        status = entry.get("status")
+        if status is not None and not isinstance(status, str):
+            raise ValueError(f"malformed Go usage payload: '{source_key}.status' must be a string")
+        resets_raw = entry.get("resetsAt")
+        if resets_raw is None:
+            resets_at = None
+        elif isinstance(resets_raw, str):
+            resets_at = resets_raw
+        elif isinstance(resets_raw, (int, float)) and not isinstance(resets_raw, bool):
+            parsed = parse_timestamp(resets_raw)
+            if parsed is None:
+                raise ValueError(f"malformed Go usage payload: '{source_key}.resetsAt' is not a timestamp")
+            resets_at = iso_utc(parsed)
+        else:
+            raise ValueError(f"malformed Go usage payload: '{source_key}.resetsAt' must be a string or timestamp")
+        result[window_name] = {"used_pct": used_pct, "status": status, "resets_at": resets_at}
+    return result
+
+
+def fetch_go_usage(api_key: str | None = None) -> tuple[dict | None, str | None]:
+    """Fetch authoritative OpenCode Go usage; return (windows, error).
+
+    Exactly one of the two is not None. Never raises for fetch/parse failures
+    and never includes the token in the returned error message.
+    """
+    token = api_key if api_key is not None else os.environ.get("OPENCODE_GO_API_KEY")
+    if not token:
+        return None, "missing OPENCODE_GO_API_KEY"
+    request = urllib.request.Request(
+        GO_USAGE_URL,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read()
+        text = body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else str(body)
+        return parse_go_usage(json.loads(text)), None
+    except Exception as exc:  # provider failures belong in JSON, not tracebacks
+        message = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
+        if token in message:
+            message = message.replace(token, "***")
+        return None, message
+
+
 def normalize_model_name(name: str) -> str:
     text = name.strip().lower()
     if "/" in text:
@@ -96,6 +208,15 @@ def first_number(*values) -> float | None:
 
 def model_prices(model: dict) -> tuple[dict, str]:
     """Return per-million token prices and the cache-read price source."""
+    # Free-provider rows have explicit zero input/output prices; AA's list
+    # cache price is informational only and must not be billed on free models.
+    if model.get("input_price_per_m") == 0 and model.get("output_price_per_m") == 0:
+        return {
+            "input_per_m": 0.0,
+            "output_per_m": 0.0,
+            "cache_read_per_m": 0.0,
+            "cache_read_source": "free_model",
+        }, "free_model"
     input_price = first_number(model.get("input_price_per_m"), model.get("aa_input_price_per_m"))
     output_price = first_number(model.get("output_price_per_m"), model.get("aa_output_price_per_m"))
     explicit_cache = first_number(
@@ -485,34 +606,205 @@ def collect_claude(base_dir: Path, index: ModelIndex, agg: Aggregator, since, un
     return stats
 
 
+def _provider_of(model_id: str) -> str | None:
+    provider, sep, _rest = model_id.partition("/")
+    return provider if sep and provider else None
+
+
+def _defaults_subscriptions(snapshot: dict) -> list[tuple[str, str]]:
+    """(provider, plan) pairs from snapshot defaults.subscriptions."""
+    defaults = snapshot.get("defaults")
+    if defaults is None:
+        return []
+    if not isinstance(defaults, dict):
+        raise ValueError("invalid snapshot: 'defaults' must be an object")
+    subscriptions = defaults.get("subscriptions")
+    if subscriptions is None:
+        return []
+    pairs: list[tuple[str, str]] = []
+    if isinstance(subscriptions, dict):
+        for provider, value in subscriptions.items():
+            if not isinstance(provider, str) or not provider:
+                raise ValueError("invalid snapshot defaults.subscriptions: provider must be a non-empty string")
+            if isinstance(value, str) and value:
+                pairs.append((provider, value))
+            elif isinstance(value, dict) and isinstance(value.get("plan"), str) and value["plan"]:
+                pairs.append((provider, value["plan"]))
+            else:
+                raise ValueError(f"invalid snapshot defaults.subscriptions entry for {provider!r}")
+        return pairs
+    if not isinstance(subscriptions, list):
+        raise ValueError("invalid snapshot: 'defaults.subscriptions' must be a list or object")
+    for entry in subscriptions:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid snapshot defaults.subscriptions entry: must be an object")
+        provider = entry.get("provider")
+        plan = entry.get("plan") or entry.get("id")
+        if not isinstance(provider, str) or not provider or not isinstance(plan, str) or not plan:
+            raise ValueError("invalid snapshot defaults.subscriptions entry: needs 'provider' and 'plan'")
+        pairs.append((provider, plan))
+    return pairs
+
+
+def _catalog_first_plans(snapshot: dict) -> dict[str, str]:
+    catalog = snapshot.get("catalog")
+    plans: dict[str, str] = {}
+    if not isinstance(catalog, dict):
+        return plans
+    providers = catalog.get("providers")
+    if not isinstance(providers, list):
+        return plans
+    for provider in providers:
+        if not isinstance(provider, dict) or not isinstance(provider.get("id"), str):
+            continue
+        plan_list = provider.get("plans")
+        if isinstance(plan_list, list) and plan_list and isinstance(plan_list[0], dict):
+            first = plan_list[0].get("id")
+            if isinstance(first, str) and first:
+                plans[provider["id"]] = first
+    return plans
+
+
+def build_subscriptions(
+    snapshot: dict,
+    agg: Aggregator,
+    used: dict,
+    unmapped: list,
+    observed_at: str | None,
+    provider_windows: dict | None = None,
+    provider_error: str | None = None,
+) -> dict:
+    """Build usage_state v1 subscriptions (see module docstring coverage rule)."""
+    if provider_windows is not None:
+        if not isinstance(provider_windows, dict) or not all(
+            isinstance(value, dict) for value in provider_windows.values()
+        ):
+            raise ValueError("provider_windows must be a {window: {...}} object")
+    plan_map = _catalog_first_plans(snapshot)
+    providers: list[str] = []
+
+    def remember(provider: str | None) -> None:
+        if provider and provider not in providers:
+            providers.append(provider)
+
+    for provider, plan in _defaults_subscriptions(snapshot):
+        plan_map[provider] = plan
+        remember(provider)
+    for model_id in sorted(used):
+        remember(_provider_of(model_id))
+    for item in unmapped:
+        model = item.get("model") if isinstance(item, dict) else None
+        if isinstance(model, str):
+            remember(_provider_of(model))
+
+    messages_by_provider: dict[str, int] = {}
+    for model_id, count in agg.messages_by_model.items():
+        provider = _provider_of(model_id)
+        if provider:
+            messages_by_provider[provider] = messages_by_provider.get(provider, 0) + count
+    usd_by_provider: dict[str, float] = {}
+    for model_id, usd in used.items():
+        provider = _provider_of(model_id)
+        if provider:
+            usd_by_provider[provider] = usd_by_provider.get(provider, 0.0) + float(usd)
+
+    subscriptions: dict[str, dict] = {}
+    for provider in providers:
+        matched = messages_by_provider.get(provider, 0)
+        is_go = provider == GO_PROVIDER
+        if is_go and provider_windows is not None:
+            source, coverage, windows = "provider", "complete", provider_windows
+        elif matched > 0:
+            source, coverage, windows = "local_estimate", "partial", {}
+        else:
+            source, coverage, windows = "unknown", "unknown", {}
+        entry = {
+            "source": source,
+            "coverage": coverage,
+            "observed_at": observed_at,
+            "observed_usd": round(usd_by_provider.get(provider, 0.0), 6) if matched > 0 else None,
+            "windows": windows,
+        }
+        if is_go and provider_error:
+            entry["provider_error"] = provider_error
+        subscriptions[f"{provider}/{plan_map.get(provider, 'default')}"] = entry
+    return subscriptions
+
+
 def build_result(
     snapshot_path: Path,
     opencode_db: Path,
     codex_dir: Path,
     claude_dir: Path,
     sources: tuple[str, ...],
-    since: datetime | None,
-    until: datetime | None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    *,
+    compute_windows: bool = False,
+    provider_windows: dict | None = None,
+    provider_error: str | None = None,
 ) -> dict:
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("models"), list):
         raise ValueError(f"invalid snapshot at {snapshot_path}: missing models list")
     index = ModelIndex(snapshot)
-    agg = Aggregator(index)
-    source_stats: dict[str, dict] = {}
-    if "opencode" in sources:
-        source_stats["opencode"] = collect_opencode(opencode_db, index, agg, since, until)
-    if "codex" in sources:
-        source_stats["codex"] = collect_codex(codex_dir, index, agg, since, until)
-    if "claude" in sources:
-        source_stats["claude"] = collect_claude(claude_dir, index, agg, since, until)
+    generated_at_dt = utc_now()
+
+    def collect(win_since: datetime | None, win_until: datetime | None) -> tuple[Aggregator, dict]:
+        agg_inner = Aggregator(index)
+        stats_inner: dict[str, dict] = {}
+        if "opencode" in sources:
+            stats_inner["opencode"] = collect_opencode(opencode_db, index, agg_inner, win_since, win_until)
+        if "codex" in sources:
+            stats_inner["codex"] = collect_codex(codex_dir, index, agg_inner, win_since, win_until)
+        if "claude" in sources:
+            stats_inner["claude"] = collect_claude(claude_dir, index, agg_inner, win_since, win_until)
+        return agg_inner, stats_inner
+
+    windows_map: dict[str, dict] | None = None
+    if compute_windows:
+        until_ref = until if until is not None else generated_at_dt
+        runs: dict[str, tuple[Aggregator, dict]] = {}
+        windows_map = {}
+        for window_name in WINDOW_NAMES:
+            agg_w, stats_w = collect(window_start(window_name, until_ref), until_ref)
+            runs[window_name] = (agg_w, stats_w)
+            windows_map[window_name] = agg_w.finish()[0]
+        agg, source_stats = runs["week"]
+        since_effective: datetime | None = window_start("week", until_ref)
+        until_effective: datetime | None = until_ref
+    else:
+        agg, source_stats = collect(since, until)
+        since_effective, until_effective = since, until
+
     used, by_model, unmapped = agg.finish()
+    if windows_map is not None:
+        windows_map["week"] = used
     total = round(sum(used.values()), 6)
+    observed_at = iso_utc(until_effective if until_effective is not None else generated_at_dt)
+    subscriptions = build_subscriptions(
+        snapshot, agg, used, unmapped, observed_at, provider_windows, provider_error
+    )
+    usage_state: dict = {
+        "version": 1,
+        "used_allowance_usd": used,
+        "subscriptions": subscriptions,
+    }
+    if windows_map is not None:
+        usage_state["windows"] = {
+            window_name: {
+                "since": iso_utc(window_start(window_name, until_effective)),
+                "until": iso_utc(until_effective),
+                "used_allowance_usd": windows_map[window_name],
+            }
+            for window_name in WINDOW_NAMES
+        }
+    usage_state["exhausted_model_ids"] = []
     return {
-        "generated_at": iso_utc(utc_now()),
+        "generated_at": iso_utc(generated_at_dt),
         "snapshot": {"path": str(snapshot_path), "fetched_at": snapshot.get("fetched_at")},
-        "window": {"since": iso_utc(since), "until": iso_utc(until)},
-        "usage_state": {"used_allowance_usd": used},
+        "window": {"since": iso_utc(since_effective), "until": iso_utc(until_effective)},
+        "usage_state": usage_state,
         "totals": {"total_usd": total, "by_model": by_model},
         "sources": source_stats,
         "price_notes": index.price_notes,
@@ -546,6 +838,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--days", type=float, default=None, help="Rolling window ending at --until (or now)")
     parser.add_argument("--since", default=None, help="ISO timestamp lower bound (inclusive)")
     parser.add_argument("--until", default=None, help="ISO timestamp upper bound (inclusive; default now)")
+    parser.add_argument(
+        "--windows",
+        action="store_true",
+        help="Compute used_allowance_usd for each of the 5h/week/month windows ending at --until; "
+        "the top-level window/used_allowance_usd is the week window",
+    )
+    parser.add_argument(
+        "--window",
+        choices=list(WINDOW_NAMES),
+        default=None,
+        help="Single quota window (5h, week or month) ending at --until; mutually exclusive with --days/--since/--windows",
+    )
+    parser.add_argument(
+        "--go-usage",
+        action="store_true",
+        help="Fetch authoritative OpenCode Go usage (Bearer $OPENCODE_GO_API_KEY); failures are reported in JSON, exit stays 0",
+    )
     parser.add_argument("--pretty", action="store_true")
     return parser.parse_args(argv)
 
@@ -566,13 +875,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.days is not None and args.since is not None:
         print("usage_state: use either --days or --since, not both", file=sys.stderr)
         return 2
+    if args.window is not None and (
+        args.days is not None or args.since is not None or args.windows
+    ):
+        print(
+            "usage_state: --window is mutually exclusive with --days, --since and --windows",
+            file=sys.stderr,
+        )
+        return 2
     try:
         until = parse_since_arg(args.until) if args.until else utc_now()
         since = parse_since_arg(args.since) if args.since else None
-        if args.days is not None:
+        if args.window is not None:
+            since = window_start(args.window, until)
+        elif args.days is not None:
             since = until - timedelta(days=args.days)
         if since is not None and since > until:
             raise ValueError("--since must not be after --until")
+        provider_windows: dict | None = None
+        provider_error: str | None = None
+        if args.go_usage:
+            provider_windows, provider_error = fetch_go_usage()
         result = build_result(
             args.snapshot,
             args.opencode_db,
@@ -581,6 +904,9 @@ def main(argv: list[str] | None = None) -> int:
             sources,
             since,
             until,
+            compute_windows=args.windows,
+            provider_windows=provider_windows,
+            provider_error=provider_error,
         )
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"usage_state: error: {exc}", file=sys.stderr)
