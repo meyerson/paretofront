@@ -3,27 +3,30 @@
 
 Fetches:
   - OpenCode Go model catalogue + per-model monthly usage allowances
-  - Artificial Analysis Intelligence Index and list-price cost per task
+  - Artificial Analysis Data API (official, authenticated) for Intelligence Index
+    and list-price cost per task
 
 The snapshot is intentionally a static data file: the website, HTTP API and MCP
-server derive subscription-amortized costs from it without scraping live sites
-inside a request. Re-run this script to refresh prices.
+server derive subscription-amortized costs from it without network calls inside
+a request. Re-run this script to refresh prices.
 """
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import datetime as dt
 import json
-import re
+import os
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models"
-AA_MODEL_URL = "https://artificialanalysis.ai/models/{}"
+AA_API_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
+AA_API_KEY_ENV = "AA_KEY"
 CODEX_PRICING_URL = "https://chatgpt.com/codex/pricing"
+USER_AGENT = "paretofront-snapshot/1.0 (+https://github.com/meyerson/paretofront)"
 
 # Go model id -> Artificial Analysis slug.
 GO_AA_MAP: dict[str, str] = {
@@ -123,74 +126,53 @@ DEFAULT_SUBSCRIPTIONS: list[dict[str, Any]] = [
 ]
 
 
-def _get(url: str, timeout: float = 45.0) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "paretofront-snapshot/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8", "replace")
+def _get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 45.0) -> dict[str, Any]:
+    request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, headers=request_headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise RuntimeError(
+                f"Request rejected (HTTP {exc.code}) for {url}; for Artificial Analysis "
+                f"check the {AA_API_KEY_ENV} secret and key tier/permissions"
+            ) from exc
+        if exc.code == 429:
+            retry_after = exc.headers.get("Retry-After", "unknown")
+            raise RuntimeError(
+                f"Rate limit exceeded (HTTP 429) for {url}; Retry-After={retry_after}s"
+            ) from exc
+        raise RuntimeError(f"Request failed (HTTP {exc.code}) for {url}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Expected a JSON object from {url}")
+    return payload
 
 
-def extract_initial_models(html: str) -> list[dict[str, Any]]:
-    """Extract the RSC `initialModels` array embedded in an AA model page."""
-    chunks: list[str] = []
-    for match in re.finditer(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)', html):
-        try:
-            chunks.append(json.loads(match.group(1)))
-        except Exception:
-            pass
-    text = "".join(chunks)
-    out: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        key = text.find('"initialModels":', offset)
-        if key < 0:
-            break
-        i = key + len('"initialModels":')
-        while i < len(text) and text[i] in " \n\t":
-            i += 1
-        if i >= len(text) or text[i] != "[":
-            offset = i
-            continue
-        depth = 0
-        j = i
-        in_string = False
-        escaped = False
-        while j < len(text):
-            char = text[j]
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif char == "\\":
-                    escaped = True
-                elif char == '"':
-                    in_string = False
-            else:
-                if char == '"':
-                    in_string = True
-                elif char == "[":
-                    depth += 1
-                elif char == "]":
-                    depth -= 1
-                    if depth == 0:
-                        j += 1
-                        break
-            j += 1
-        try:
-            array = json.loads(text[i:j])
-            if isinstance(array, list):
-                out.extend(item for item in array if isinstance(item, dict))
-        except Exception:
-            pass
-        offset = j
-    return out
-
-
-def parse_aa_row(slug: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    row = next((item for item in rows if item.get("slug") == slug), None)
-    if row is None:
+def parse_aa_api_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Normalize one Artificial Analysis Data API model row."""
+    if not isinstance(row, dict):
         return None
-    intelligence = row.get("intelligenceIndex")
-    cost_per_task = ((row.get("intelligenceIndexCostPerTask") or {}).get("cost") or {}).get("total") if isinstance(row.get("intelligenceIndexCostPerTask"), dict) else None
-    if intelligence is None or cost_per_task is None:
+    slug = row.get("slug")
+    if not isinstance(slug, str) or not slug:
+        return None
+    evaluations = row.get("evaluations") if isinstance(row.get("evaluations"), dict) else {}
+    intelligence = evaluations.get("artificial_analysis_intelligence_index")
+    cost_block = (
+        row.get("artificial_analysis_intelligence_index_cost")
+        if isinstance(row.get("artificial_analysis_intelligence_index_cost"), dict)
+        else {}
+    )
+    per_task = cost_block.get("cost_per_task") if isinstance(cost_block.get("cost_per_task"), dict) else {}
+    cost_per_task = per_task.get("total_cost")
+    if (
+        not isinstance(intelligence, (int, float))
+        or isinstance(intelligence, bool)
+        or not isinstance(cost_per_task, (int, float))
+        or isinstance(cost_per_task, bool)
+    ):
         return None
     data: dict[str, Any] = {
         "aa_slug": slug,
@@ -198,36 +180,63 @@ def parse_aa_row(slug: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None
         "intelligence": round(float(intelligence), 2),
         "aa_cost_per_task": round(float(cost_per_task), 6),
     }
+    if isinstance(row.get("id"), str) and row["id"]:
+        data["aa_id"] = row["id"]
+    creator = row.get("model_creator") if isinstance(row.get("model_creator"), dict) else {}
+    if isinstance(creator.get("name"), str) and creator["name"]:
+        data["aa_creator"] = creator["name"]
+    if isinstance(row.get("release_date"), str) and row["release_date"]:
+        data["aa_release_date"] = row["release_date"]
+    pricing = row.get("pricing") if isinstance(row.get("pricing"), dict) else {}
     for source_key, target_key in (
-        ("releaseDate", "aa_release_date"),
-        ("price1mInputTokens", "aa_input_price_per_m"),
-        ("price1mOutputTokens", "aa_output_price_per_m"),
-        ("cacheHitPrice", "aa_cache_hit_price"),
+        ("price_1m_input_tokens", "aa_input_price_per_m"),
+        ("price_1m_output_tokens", "aa_output_price_per_m"),
+        ("price_1m_cache_hit_tokens", "aa_cache_hit_price"),
     ):
-        value = row.get(source_key)
-        if isinstance(value, (int, float)):
+        value = pricing.get(source_key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
             data[target_key] = value
     return data
 
 
-def fetch_aa_row(slug: str) -> dict[str, Any] | None:
-    try:
-        return parse_aa_row(slug, extract_initial_models(_get(AA_MODEL_URL.format(slug))))
-    except Exception:
-        return None
-
-
-def fetch_aa_rows(slugs: list[str]) -> dict[str, dict[str, Any] | None]:
-    unique = sorted(set(slugs))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(fetch_aa_row, unique))
-    return dict(zip(unique, results))
+def fetch_aa_models(api_key: str) -> tuple[dict[str, dict[str, Any]], float | None]:
+    """Fetch all language models from the official Artificial Analysis API."""
+    if not api_key:
+        raise RuntimeError(
+            f"{AA_API_KEY_ENV} is not set; export it locally or add it as a GitHub Actions secret"
+        )
+    by_slug: dict[str, dict[str, Any]] = {}
+    page = 1
+    max_pages = 20
+    index_version: float | None = None
+    while True:
+        url = f"{AA_API_URL}?page={page}"
+        payload = _get_json(url, headers={"x-api-key": api_key}, timeout=45.0)
+        version = payload.get("intelligence_index_version")
+        if isinstance(version, (int, float)) and not isinstance(version, bool):
+            index_version = float(version)
+        rows = payload.get("data")
+        if not isinstance(rows, list):
+            raise RuntimeError("Artificial Analysis API response is missing a data list")
+        for row in rows:
+            parsed = parse_aa_api_row(row)
+            if parsed is not None:
+                by_slug[parsed["aa_slug"]] = parsed
+        pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
+        if not pagination.get("has_more"):
+            break
+        next_page = pagination.get("page", page)
+        page = int(next_page) + 1 if isinstance(next_page, (int, float)) else page + 1
+        if page > max_pages:
+            raise RuntimeError(f"Artificial Analysis API pagination exceeded {max_pages} pages")
+    return by_slug, index_version
 
 
 def build_snapshot(
     go_payload: dict[str, Any] | list[dict[str, Any]],
     aa_by_slug: dict[str, dict[str, Any] | None],
     fetched_at: str | None = None,
+    aa_index_version: float | None = None,
 ) -> dict[str, Any]:
     """Build a snapshot from already-fetched upstream data (pure function)."""
     go_models = go_payload.get("data", []) if isinstance(go_payload, dict) else go_payload
@@ -271,7 +280,14 @@ def build_snapshot(
             "input_price_per_m": input_price,
             "output_price_per_m": output_price,
         }
-        for extra in ("aa_release_date", "aa_input_price_per_m", "aa_output_price_per_m", "aa_cache_hit_price"):
+        for extra in (
+            "aa_id",
+            "aa_creator",
+            "aa_release_date",
+            "aa_input_price_per_m",
+            "aa_output_price_per_m",
+            "aa_cache_hit_price",
+        ):
             if extra in aa:
                 entry[extra] = aa[extra]
         models.append(entry)
@@ -291,7 +307,14 @@ def build_snapshot(
             "intelligence": aa["intelligence"],
             "aa_cost_per_task": aa["aa_cost_per_task"],
         }
-        for extra in ("aa_release_date", "aa_input_price_per_m", "aa_output_price_per_m", "aa_cache_hit_price"):
+        for extra in (
+            "aa_id",
+            "aa_creator",
+            "aa_release_date",
+            "aa_input_price_per_m",
+            "aa_output_price_per_m",
+            "aa_cache_hit_price",
+        ):
             if extra in aa:
                 entry[extra] = aa[extra]
         models.append(entry)
@@ -303,7 +326,7 @@ def build_snapshot(
         "fetched_at": timestamp,
         "sources": {
             "opencode_go_models": GO_MODELS_URL,
-            "artificial_analysis": "https://artificialanalysis.ai/models/<slug>",
+            "artificial_analysis": AA_API_URL,
             "openai_codex_pricing": CODEX_PRICING_URL,
         },
         "assumptions": {
@@ -315,7 +338,8 @@ def build_snapshot(
             "horizon_fee_formula": "monthly_usd * horizon_days / (7 * 52 / 12)",
             "effective_cost_formula": "subscription_horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd",
             "codex_pro_weekly_allowance": "unpublished; default 1:1 weekly fee; user may override weekly_allowance_usd",
-            "aa_metric": "Artificial Analysis Intelligence Index and cost per task; benchmark estimate, not an actual bill",
+            "aa_metric": "Artificial Analysis Intelligence Index and cost per task from the official Data API; attribution required; benchmark estimate, not an actual bill",
+            **({"aa_intelligence_index_version": aa_index_version} if aa_index_version is not None else {}),
         },
         "defaults": {"subscriptions": DEFAULT_SUBSCRIPTIONS, "horizon": "week"},
         "catalog": CATALOG,
@@ -324,23 +348,22 @@ def build_snapshot(
     }
 
 
-def fetch_live_snapshot() -> dict[str, Any]:
-    go_payload = json.loads(_get(GO_MODELS_URL, timeout=30.0))
-    go_models = go_payload.get("data", [])
-    slugs = [
-        GO_AA_MAP[item["id"]]
-        for item in go_models
-        if item.get("type") == "chat" and item.get("id") in GO_AA_MAP
-    ] + [slug for _, slug in OPENAI_MODELS]
-    aa_by_slug = fetch_aa_rows(slugs)
-    return build_snapshot(go_payload, aa_by_slug)
+def fetch_live_snapshot(api_key: str | None = None) -> dict[str, Any]:
+    key = os.environ.get(AA_API_KEY_ENV, "") if api_key is None else api_key
+    go_payload = _get_json(GO_MODELS_URL, timeout=30.0)
+    aa_by_slug, aa_index_version = fetch_aa_models(key)
+    return build_snapshot(go_payload, aa_by_slug, aa_index_version=aa_index_version)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="site/snapshot.json", help="Output snapshot path")
     args = parser.parse_args(argv)
-    snapshot = fetch_live_snapshot()
+    try:
+        snapshot = fetch_live_snapshot()
+    except RuntimeError as exc:
+        print(f"build_snapshot: error: {exc}", file=sys.stderr)
+        return 1
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")

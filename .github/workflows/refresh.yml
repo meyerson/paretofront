@@ -38,7 +38,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Scrape live pricing and benchmarks
+      - name: Fetch live pricing and benchmarks
+        env:
+          AA_KEY: ${{ secrets.AA_KEY }}
         run: python3 scripts/build_snapshot.py --output site/snapshot.json
 
       - name: Validate snapshot

@@ -85,16 +85,24 @@ Caveats:
 
 - OpenCode Go models + per-model monthly usage:
   `https://opencode.ai/inference/go/v1/models`
-- Artificial Analysis Intelligence Index + list-price cost/task per model
-  page: `https://artificialanalysis.ai/models/<slug>`
+- Artificial Analysis Intelligence Index + list-price cost/task via the official
+  Data API: `https://artificialanalysis.ai/api/v2/language/models/free`
+  (authenticated with `AA_KEY` in the `x-api-key` header; attribution required)
 - Codex pricing (plan prices): `https://chatgpt.com/codex/pricing`
 
 Output `site/snapshot.json` records `sources`, `assumptions`, `defaults`,
 `catalog`, `fetched_at` (UTC, `Z` suffix), and `skipped` models with reasons.
 The committed snapshot (fetched 2026-12-17) has 34 models: 24 OpenCode Go +
-10 OpenAI. Requests never scrape live sites; the GitHub Actions workflow
-refreshes the committed snapshot every 4 hours. Models without AA data, non-chat Go models, and models
-without a monthly allowance are skipped.
+10 OpenAI. Runtime requests never call external sites; the GitHub Actions
+workflow refreshes the committed snapshot every 4 hours from the official
+AA Data API (normally 2 requests per refresh, well under the Free tier’s
+100 requests/24h limit). Models without AA data, non-chat Go models, and
+models without a monthly allowance are skipped.
+
+Artificial Analysis attribution is required on all API tiers; the site footer
+credits Artificial Analysis. Public redistribution or commercial use of API
+data is governed by Artificial Analysis’s Terms of Use and Data Platform
+Terms — contact them for redistribution rights if needed.
 
 ## Local development
 
@@ -104,6 +112,8 @@ Requires Python 3 (stdlib only for the builder) and [just](https://just.systems)
 just --list          # show recipes
 just test            # python3 -m pytest -q
 just serve           # static site at http://localhost:8080 (site/)
+# Export AA_KEY from your password manager/secret file first, e.g.:
+#   set -a; . ~/.config/paretofront/aa.env; set +a
 just snapshot        # rebuild site/snapshot.json from live sources (network)
 just build-worker    # generate dist/worker.js from site/ + snapshot
 just build           # alias for build-worker (no network)
@@ -222,16 +232,16 @@ Example MCP client config:
 - on pushes to `main` touching `site/`, `worker/`, `scripts/`, `tests/`, the
   `Justfile`, or the workflow itself.
 
-Each run scrapes the live sources, validates `site/snapshot.json`, commits the
+Each run fetches the live sources, validates `site/snapshot.json`, commits the
 refreshed snapshot back to `main`, rebuilds `dist/worker.js`, uploads the
 Worker to Cloudflare, and smoke-tests the live `/api/v1/health` (must match
 the new snapshot's `fetched_at`) and `/api/v1/rank`. Pushes made by the
 workflow's `GITHUB_TOKEN` do not re-trigger the workflow.
 
-Cloudflare deployment requires two repository Actions secrets
-(Settings → Secrets and variables → Actions):
+Repository Actions secrets (Settings → Secrets and variables → Actions):
 
 ```sh
+AA_KEY=…                    # Artificial Analysis Data API key (x-api-key)
 CLOUDFLARE_API_TOKEN=…
 CLOUDFLARE_ACCOUNT_ID=…
 ```
@@ -243,9 +253,10 @@ snapshot and warns that deployment was skipped.
 
 ### Manual deploy
 
-1. Refresh the snapshot (needs network):
+1. Refresh the snapshot (needs network and `AA_KEY`):
 
    ```sh
+   set -a; . ~/.config/paretofront/aa.env; set +a
    python3 scripts/build_snapshot.py --output site/snapshot.json
    # or: just refresh
    ```

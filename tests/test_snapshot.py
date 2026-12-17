@@ -173,7 +173,8 @@ def test_build_snapshot_envelope_schema_sources_assumptions_defaults_catalog():
     assert snapshot["schema_version"] == 1
     assert snapshot["fetched_at"] == FETCHED_AT
     assert snapshot["sources"]["opencode_go_models"] == build_snapshot_mod.GO_MODELS_URL
-    assert "artificialanalysis.ai" in snapshot["sources"]["artificial_analysis"]
+    assert snapshot["sources"]["artificial_analysis"] == build_snapshot_mod.AA_API_URL
+    assert "artificialanalysis.ai/api/v2/" in snapshot["sources"]["artificial_analysis"]
     assert snapshot["sources"]["openai_codex_pricing"] == build_snapshot_mod.CODEX_PRICING_URL
     assert snapshot["assumptions"]["go_five_hour_cap_fraction"] == 0.2
     assert snapshot["assumptions"]["go_weekly_cap_fraction"] == 0.5
@@ -200,74 +201,117 @@ def test_build_snapshot_envelope_schema_sources_assumptions_defaults_catalog():
     assert providers["opencode-go"]["plans"][2]["monthly_usd"] == 20
 
 
-def test_parse_aa_row_extracts_intelligence_cost_and_numeric_extras():
-    rows = [
-        {
-            "slug": "gpt-6-3-astra",
-            "name": "GPT-6.3 Astra (Max)",
-            "intelligenceIndex": 64.031,
-            "intelligenceIndexCostPerTask": {"cost": {"total": 6.1309364}},
-            "releaseDate": 1767225600,
-            "price1mInputTokens": 8,
-            "price1mOutputTokens": 40,
-            "cacheHitPrice": 0.4,
+def test_parse_aa_api_row_extracts_intelligence_cost_and_numeric_extras():
+    row = {
+        "id": "aa-model-id",
+        "slug": "gpt-6-3-astra",
+        "name": "GPT-6.3 Astra (Max)",
+        "release_date": "2026-08-18",
+        "model_creator": {"id": "creator-id", "name": "OpenAI"},
+        "evaluations": {
+            "artificial_analysis_intelligence_index": 64.031,
+            "artificial_analysis_coding_index": 60.0,
         },
-        {"slug": "other-model", "name": "Other", "intelligenceIndex": 1,
-         "intelligenceIndexCostPerTask": {"cost": {"total": 1}}},
-    ]
-    parsed = build_snapshot_mod.parse_aa_row("gpt-6-3-astra", rows)
+        "artificial_analysis_intelligence_index_cost": {
+            "total_cost": 1234.5,
+            "cost_per_task": {"total_cost": 6.1309364},
+        },
+        "pricing": {
+            "price_1m_input_tokens": 8,
+            "price_1m_output_tokens": 40,
+            "price_1m_cache_hit_tokens": 0.4,
+            "price_1m_cache_write_tokens": None,
+        },
+    }
+    parsed = build_snapshot_mod.parse_aa_api_row(row)
     assert parsed == {
         "aa_slug": "gpt-6-3-astra",
         "aa_name": "GPT-6.3 Astra (Max)",
+        "aa_id": "aa-model-id",
+        "aa_creator": "OpenAI",
+        "aa_release_date": "2026-08-18",
         "intelligence": 64.03,
         "aa_cost_per_task": 6.130936,
-        "aa_release_date": 1767225600,
         "aa_input_price_per_m": 8,
         "aa_output_price_per_m": 40,
         "aa_cache_hit_price": 0.4,
     }
 
 
-def test_parse_aa_row_returns_none_for_missing_or_incomplete_rows():
-    assert build_snapshot_mod.parse_aa_row("missing", [{"slug": "other"}]) is None
-    assert build_snapshot_mod.parse_aa_row(
-        "no-cost",
-        [{"slug": "no-cost", "intelligenceIndex": 10,
-          "intelligenceIndexCostPerTask": {"cost": {}}}],
-    ) is None
-    assert build_snapshot_mod.parse_aa_row(
-        "no-intelligence",
-        [{"slug": "no-intelligence",
-          "intelligenceIndexCostPerTask": {"cost": {"total": 1.0}}}],
-    ) is None
+def test_parse_aa_api_row_returns_none_for_missing_or_incomplete_rows():
+    base = {
+        "slug": "no-cost",
+        "evaluations": {"artificial_analysis_intelligence_index": 10},
+        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {}},
+    }
+    assert build_snapshot_mod.parse_aa_api_row(None) is None
+    assert build_snapshot_mod.parse_aa_api_row({"evaluations": {}}) is None
+    assert build_snapshot_mod.parse_aa_api_row(base) is None
+    no_intel = {
+        "slug": "no-intelligence",
+        "evaluations": {},
+        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": 1.0}},
+    }
+    assert build_snapshot_mod.parse_aa_api_row(no_intel) is None
 
 
-def test_extract_initial_models_parses_synthetic_rsc_payload():
-    rows = [
-        {"slug": "gpt-6-3-astra", "name": "GPT-6.3 Astra (Max)",
-         "intelligenceIndex": 64.03,
-         "intelligenceIndexCostPerTask": {"cost": {"total": 6.130936}}},
-        {"slug": "other-model", "name": "Other [v2]", "intelligenceIndex": 10,
-         "intelligenceIndexCostPerTask": {"cost": {"total": 1.5}}},
+def test_fetch_aa_models_paginates_and_uses_api_key_header(monkeypatch):
+    calls = []
+    pages = [
+        {
+            "tier": "free",
+            "intelligence_index_version": 5,
+            "pagination": {"page": 1, "page_size": 200, "total_pages": 2, "has_more": True},
+            "data": [
+                {
+                    "slug": "model-a",
+                    "name": "Model A",
+                    "evaluations": {"artificial_analysis_intelligence_index": 40},
+                    "artificial_analysis_intelligence_index_cost": {
+                        "cost_per_task": {"total_cost": 0.5}
+                    },
+                }
+            ],
+        },
+        {
+            "tier": "free",
+            "intelligence_index_version": 5,
+            "pagination": {"page": 2, "page_size": 200, "total_pages": 2, "has_more": False},
+            "data": [
+                {
+                    "slug": "model-b",
+                    "name": "Model B",
+                    "evaluations": {"artificial_analysis_intelligence_index": 50},
+                    "artificial_analysis_intelligence_index_cost": {
+                        "cost_per_task": {"total_cost": 1.5}
+                    },
+                }
+            ],
+        },
     ]
-    inner_text = json.dumps({"initialModels": rows})
-    html = (
-        "<html><script>self.__next_f.push([1,"
-        + json.dumps(inner_text)
-        + "])</script></html>"
-    )
-    extracted = build_snapshot_mod.extract_initial_models(html)
-    assert extracted == rows
-    # parse_aa_row composes with the extraction.
-    parsed = build_snapshot_mod.parse_aa_row("gpt-6-3-astra", extracted)
-    assert parsed is not None
-    assert parsed["intelligence"] == 64.03
-    assert parsed["aa_cost_per_task"] == 6.130936
+
+    def fake_get_json(url, headers=None, timeout=45.0):
+        calls.append((url, headers))
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(build_snapshot_mod, "_get_json", fake_get_json)
+    rows, version = build_snapshot_mod.fetch_aa_models("test-key")
+    assert version == 5
+    assert set(rows) == {"model-a", "model-b"}
+    assert rows["model-b"]["intelligence"] == 50
+    assert len(calls) == 2
+    assert calls[0][0].endswith("?page=1")
+    assert calls[1][0].endswith("?page=2")
+    assert calls[0][1] == {"x-api-key": "test-key"}
 
 
-def test_extract_initial_models_empty_html_returns_empty_list():
-    assert build_snapshot_mod.extract_initial_models("<html></html>") == []
-    assert build_snapshot_mod.extract_initial_models("") == []
+def test_fetch_aa_models_requires_api_key():
+    try:
+        build_snapshot_mod.fetch_aa_models("")
+    except RuntimeError as exc:
+        assert "AA_KEY" in str(exc)
+    else:
+        raise AssertionError("missing API key should fail loudly")
 
 
 def test_committed_snapshot_exists_and_has_expected_shape():
