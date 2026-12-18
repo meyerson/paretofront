@@ -25,6 +25,10 @@ def main() -> int:
         "styles_css": SITE / "styles.css",
         "core_js": SITE / "core.js",
         "app_js": SITE / "app.js",
+        **{name: SITE / name for name in (
+            "capacity.js", "allocator.js", "plan-charts.js", "planner.js",
+            "plan-charts.css", "planner.css",
+        )},
         "snapshot_json": SITE / "snapshot.json",
     }
     worker_path = ROOT / "worker" / "worker.js"
@@ -72,7 +76,7 @@ def main() -> int:
         "skills": [
             {
                 "name": "paretofront",
-                "version": "1",
+                "version": "2",
                 "files": [
                     "SKILL.md",
                     "paretofront.md",
@@ -85,12 +89,7 @@ def main() -> int:
     skill_index_json = json.dumps(skill_index, ensure_ascii=False)
 
     embedded = {
-        "index_html": contents["index_html"],
-        "math_html": contents["math_html"],
-        "styles_css": contents["styles_css"],
-        "core_js": contents["core_js"],
-        "app_js": contents["app_js"],
-        "snapshot_json": contents["snapshot_json"],
+        **contents,
         "skill_md": skill_contents["skill_md"],
         "skill_route_py": skill_contents["skill_route_py"],
         "skill_usage_py": skill_contents["skill_usage_py"],
@@ -103,6 +102,8 @@ def main() -> int:
             "const __SNAPSHOT__ = " + json.dumps(snapshot, ensure_ascii=False) + ";",
             "const EMBEDDED = " + json.dumps(embedded, ensure_ascii=False) + ";",
             contents["core_js"],
+            "(function (window) {\n" + contents["capacity.js"] + "\n})(globalThis);",
+            "(function (window) {\n" + contents["allocator.js"] + "\n})(globalThis);",
             worker_js,
             "",
         ]

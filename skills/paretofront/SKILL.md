@@ -1,6 +1,6 @@
 ---
 name: ParetoFront
-description: Route a task to a model given a quality floor and remaining subscription quota, check usage/quota, and explain a routing choice. Use when choosing which subscribed model to run a task on, checking remaining allowance, or explaining why a model was recommended.
+description: Route a task to a model given a quality floor and remaining subscription quota, plan a multi-chunk workload, check usage/quota, and explain a routing choice. Use when choosing which subscribed model to run a task on, planning several chunks of work, checking remaining allowance, or explaining why a model was recommended.
 ---
 
 # ParetoFront
@@ -8,21 +8,39 @@ description: Route a task to a model given a quality floor and remaining subscri
 ParetoFront (https://paretofront.net) ranks models by quality versus
 remaining subscription allowance. Prefer its `route_task` MCP tool, or the
 bundled `scripts/route.py` helper (HTTP `POST https://paretofront.net/api/v1/route`).
-Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
+For multi-chunk jobs use the helper's `--workload` mode (HTTP
+`POST https://paretofront.net/api/v1/allocate`). Other MCP tools:
+`rank_models`, `plan_usage`, `subscription_catalog`.
 
 ## Workflow
 
-For `usage_stats` or “how much quota is left?”, run `python3 scripts/route.py --usage-stats`.
-Codex supplies ChatGPT quota through its signed-in app-server. Each percentage
-is specific to the displayed window; missing provider readings are unknown.
+1. **Infer the work locally; never ask the user to classify it.** Decompose
+   the user's job into chunks yourself and estimate each chunk's difficulty
+   and AA units locally using this rubric:
 
-1. **Clarify / accept inputs.** Confirm a short generic task label (e.g.
-   `code-edit`, `planning`, `review`), a quality floor (default 40 for
-   execution, 47 for planning), a horizon (default `week`), and any
-   reservations (allowance to keep back, e.g. `reserve_fraction`).
-   Accept values the user already stated; do not interrogate for defaults.
+   | Difficulty | Default AA floor | Use for |
+   | --- | --- | --- |
+   | `routine` | 35 | mechanical, low-ambiguity steps (rename, format, extract, small edits) |
+   | `judgment` | 42 | some judgment or tradeoffs (review, tests, feature work, bug fixes, small design choices) |
+   | `reasoning` | 47 | open-ended reasoning (planning, architecture, diagnosis, races, security, complex debugging) |
 
-2. **Get usage_state.** Prefer the bundled helper:
+   AA units measure task size: `1.0` is one standard Artificial Analysis
+   task; larger or multi-step chunks take proportionally more units, tiny
+   chunks less. Estimate a representative AA-unit value for each difficulty
+   tier (`units[easy/medium/hard]`) and count chunks per tier (`counts`).
+
+   **Never ask the user to classify chunks or provide AA floors.** Make those
+   calls yourself and state your assumptions briefly. Honor explicit user
+   overrides for counts, units, floors, budget, hours, horizon, subscriptions
+   or a named model instead of overriding them.
+
+   **Keep the per-piece mapping local.** Record chunk IDs/short labels, their
+   assigned tier and units only on the local machine. Never put chunk
+   descriptions, prompt text, code or the mapping in a tool flag or HTTP
+   request; send only the aggregate counts/units/floors.
+
+2. **Get usage_state (and keep usage-stats intact).** Prefer the bundled
+   helper:
 
    ```sh
    python3 scripts/route.py --print-usage
@@ -36,6 +54,12 @@ is specific to the displayed window; missing provider readings are unknown.
    The token is sent only to `opencode.ai`, never to ParetoFront, and
    must never be printed.
 
+   For “how much quota is left?” or `usage_stats`, run
+   `python3 scripts/route.py --usage-stats`. It prints the existing
+   subscription/window quota table. Codex supplies ChatGPT quota through its
+   signed-in app-server. Each percentage is specific to the displayed window;
+   missing provider readings are unknown.
+
    If the script is unavailable, ask the user for their remaining allowances
    manually. **Never invent usage.** Missing data must be reported as
    `unknown`, not estimated silently. A usable `usage_state` is version 1
@@ -43,33 +67,87 @@ is specific to the displayed window; missing provider readings are unknown.
    (legacy, keyed by model), `subscriptions{provider/plan: {source, coverage,
    observed_at, observed_usd, windows}}`, and `windows`.
 
-3. **Route.** Call ParetoFront `route_task` (MCP), or let the helper POST:
+3. **Plan a multi-chunk workload with `--workload`.** Pass only your inferred
+   aggregate JSON object with optional floors:
+
+   ```sh
+   python3 scripts/route.py --workload \
+     '{"counts":[10,0,2],"units":[1,1,1]}' \
+     --budget 0.65 --hours 8 --horizon week \
+     --subscriptions '[{"provider":"opencode-go","plan":"go"}]'
+   ```
+
+   The object accepts only `counts` and `units` (three difficulty tiers:
+   routine, judgment, reasoning) plus an optional `floors` array; omitted
+   floors default to `[35, 42, 47]`. `--budget` defaults to `0.65` (amortized
+   USD cap, not new cash), `--hours` defaults to `8` (deadline from now) and
+   `--horizon` defaults to `week`. The helper validates every field and the
+   subscription list, rejects unknown keys, runs the current local collector,
+   filters `usage_state` to the requested subscriptions, and POSTs **only**
+   the validated aggregate
+   `{counts, units, floors, budget, hours, subscriptions, horizon, usage_state}`
+   to `https://paretofront.net/api/v1/allocate`. It prints response JSON
+   `{settings, plan, notes, next, scenario_url}`.
+
+   The returned `scenario_url` encodes only scenario settings/workload and
+   **excludes private usage** (`usage_state` stays local and is never added to
+   the link). Do not append usage data to the link yourself.
+
+4. **Route a single task with `--route`.** For one short generic label, let
+   the helper infer the floor and AA units locally instead of using a fixed
+   default; explicit flags always override:
 
    ```sh
    python3 scripts/route.py --route \
-     --task code-edit --quality-floor 40 --horizon week --task-units 1 \
+     --task planning --horizon week \
      --subscriptions '[{"provider":"opencode-go","plan":"go"}]'
    ```
+
+   `--task` is a short generic label only (e.g. `code-edit`, `review`,
+   `planning`), never prompt text. Labels are mapped locally to the rubric
+   floors (routine 35, judgment 42, reasoning 47) and a standard AA-unit
+   estimate. `--quality-floor` and `--task-units` explicitly override the
+   inferred values. The helper then POSTs to `/api/v1/route`.
 
    Pass only subscriptions the user actually has. Defaults from
    `PARETOFRONT_SUBSCRIPTIONS` (JSON) apply when `--subscriptions` is omitted.
 
-4. **Present the recommendation transparently:** model; quality vs the floor;
-   remaining allowance and its source (`provider`, local estimate, or
-   `unknown`); effective cost per task; one alternative; and any
-   `usage_warnings` or rejected reasons returned. If coverage is unknown,
-   say so.
+5. **Present the result transparently:**
+   - For `--route`: model; quality vs the floor; remaining allowance and its
+     source (`provider`, local estimate, or `unknown`); effective cost per
+     task; one alternative; and any `usage_warnings` or rejected reasons
+     returned. If coverage is unknown, say so.
+   - For `--workload`: summarize `settings`, the selected `plan` rows (model,
+     per-tier `counts`, cost, burn/capacity, covered vs uncovered pieces),
+     `notes`, `next`, and the `scenario_url`.
+   - **Map rows back to the original chunks locally.** Each plan row has
+     `counts` for `[routine, judgment, reasoning]`; use your local chunk
+     mapping to list which original chunks (by local ID/short name) that row
+     covers, and explicitly identify any uncovered chunks or suggested `next`
+     upgrades. Never send the descriptions or mapping to the service.
+   - **Explain quota differences.** Different subscriptions/windows show
+     different remaining quota because coverage differs: provider-reported
+     readings (e.g. Codex 5h/week percentages or authoritative Go usage) vs
+     partial local estimates vs `unknown`; Go has per-model 5h/weekly/monthly
+     caps with resets, while ChatGPT plans have unpublished dollar allowance;
+     shared pools split capacity across models; and `usage_state` was filtered
+     to the user's subscription bundle. Do not invent missing allowances; call
+     out unknown/provisional pools from `notes`.
 
-5. **Honor an explicit user model choice.** If the user names a model, use
+6. **Honor an explicit user model choice.** If the user names a model, use
    it; never override silently. Flag quota/quality concerns, then comply.
 
 ## Privacy rules
 
-- **Never send prompt text to ParetoFront.** The task is a short generic
-  label only (e.g. `code-edit`), never the user's actual prompt, code, or
-  content.
+- **Never send prompt text, chunk descriptions, code, per-piece mappings, or
+  raw logs to ParetoFront.** For `--route` use a short generic label only;
+  for `--workload` send only the validated aggregate keys
+  `{counts, units, floors, budget, hours, subscriptions, horizon, usage_state}`
+  and reject unknown keys.
 - Never upload raw logs or tokens. `usage_state` contains only aggregates
   (per-model USD used, per-subscription observed USD and window percentages).
+- The scenario link returned by `/api/v1/allocate` excludes private usage;
+  never embed `usage_state` or raw job details in it.
 - The Go token (`OPENCODE_GO_API_KEY` if set, otherwise the active local
   OpenCode login from the credential store) is used only against
   `opencode.ai` and must never be printed, logged, or sent to ParetoFront.

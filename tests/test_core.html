@@ -91,6 +91,10 @@
   check('rank: unpublished cost excluded from frontier', frontierIds.indexOf('openai/model') === -1);
   check('rank: dominated model is off frontier', byId['opencode-go/dominated'].on_frontier === false);
   check('rank: subscription fee is not allowance', byId['openai/model'].cost === null);
+  var listView = ParetoCore.listPriceView(ranked);
+  check('list prices include unpriced OpenAI models', listView.summary.quality_pick.model_id === 'openai/model' &&
+    listView.summary.quality_pick.cost === 2 && listView.summary.quality_pick.effectiveCost === null);
+  check('list prices leave the subscription frontier intact', byId['openai/model'].cost === null && !byId['openai/model'].on_frontier);
   check('rank: go weekly binding cap', byId['opencode-go/cheap'].binding_cap === 'weekly');
   check('rank: summary counts models', ranked.summary.model_count === 4);
   check('rank: horizon echoed', ranked.horizon.key === 'week' && eq(ranked.horizon.days, 7));

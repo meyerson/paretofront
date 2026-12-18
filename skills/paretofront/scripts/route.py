@@ -1,35 +1,111 @@
 #!/usr/bin/env python3
-"""ParetoFront routing helper: collect usage_state and/or route one task.
+"""ParetoFront routing helper: collect usage_state, route one task, or plan a workload.
 
 Stdlib only. Modes:
   --print-usage   Run the local usage_state collector and print only the
                   usage_state object (normalized to version 1).
-  --route         Collect usage_state, POST it with a generic task label to
-                  the ParetoFront route endpoint, and print the recommendation,
-                  top feasible entries, usage warnings and rejected reasons.
+  --route         Infer a generic task's difficulty locally, collect
+                  usage_state, POST it to the ParetoFront route endpoint, and
+                  print the recommendation, top feasible entries, usage
+                  warnings and rejected reasons.
+  --workload      Validate an inferred workload aggregate, collect
+                  usage_state, POST only aggregate settings to the ParetoFront
+                  allocate endpoint, and print the returned scenario JSON.
+  --usage-stats   Print subscription quota windows from collected usage_state.
 
 The collector is located via $PARETOFRONT_USAGE_SCRIPT, a usage_state.py
 next to this script, or ~/gits/paretofront/scripts/usage_state.py.
-Never prints tokens or secrets; task labels must stay generic.
+Never prints tokens or secrets; task labels must stay generic and workload
+descriptions/mappings must stay local.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 DEFAULT_ROUTE_URL = "https://paretofront.net/api/v1/route"
+DEFAULT_ALLOCATE_URL = "https://paretofront.net/api/v1/allocate"
 DEFAULT_SUBSCRIPTIONS = [
     {"provider": "opencode-go", "plan": "go"},
 ]
 HTTP_TIMEOUT_SECONDS = 15
 COLLECTOR_TIMEOUT_SECONDS = 120
+
+# Difficulty rubric shared by the skill and the local label classifier.
+TIER_ROUTINE = "routine"
+TIER_JUDGMENT = "judgment"
+TIER_REASONING = "reasoning"
+TIER_FLOORS = {
+    TIER_ROUTINE: 35,
+    TIER_JUDGMENT: 42,
+    TIER_REASONING: 47,
+}
+DEFAULT_WORKLOAD_COUNTS = [10, 0, 2]
+DEFAULT_WORKLOAD_UNITS = [1, 1, 1]
+DEFAULT_WORKLOAD_FLOORS = [35, 42, 47]
+DEFAULT_WORKLOAD_BUDGET = 0.65
+DEFAULT_WORKLOAD_HOURS = 8
+DEFAULT_TASK_LABEL = "code-edit"
+HORIZON_CHOICES = ("5h", "week", "month")
+WORKLOAD_INPUT_KEYS = frozenset({"counts", "units", "floors"})
+ALLOCATE_PAYLOAD_KEYS = (
+    "counts",
+    "units",
+    "floors",
+    "budget",
+    "hours",
+    "subscriptions",
+    "horizon",
+    "usage_state",
+)
+ALLOCATE_RESPONSE_KEYS = ("settings", "plan", "notes", "next", "scenario_url")
+SUBSCRIPTION_KEYS = frozenset({"provider", "plan", "monthly_usd", "weekly_allowance_usd"})
+PRIVATE_SCENARIO_QUERY_KEYS = frozenset({
+    "usage_state",
+    "usage",
+    "used_allowance_usd",
+    "windows",
+    "exhausted_model_ids",
+})
+MAX_COUNT_PER_TIER = 20
+
+_REASONING_TOKENS = frozenset({
+    "reasoning", "plan", "planning", "design", "architecture", "architect",
+    "debug", "diagnose", "diagnosis", "investigate", "investigation",
+    "root", "cause", "race", "concurrency", "security", "audit", "research",
+    "strategy", "optimize", "optimise", "optimization", "optimisation",
+    "migration", "proof", "prove", "theorem", "complex", "hard", "tradeoff",
+    "tradeoffs", "system", "systems",
+})
+_JUDGMENT_TOKENS = frozenset({
+    "judgment", "judgement", "review", "test", "testing", "feature",
+    "implement", "implementation", "refactor", "analyze", "analyse", "analysis",
+    "compare", "evaluate", "evaluation", "fix", "bugfix", "patch", "build",
+    "develop", "draft", "write",
+})
+_ROUTINE_TOKENS = frozenset({
+    "routine", "mechanical", "simple", "trivial", "format", "lint", "rename",
+    "extract", "search", "lookup", "list", "summarize", "summary", "translate",
+    "translation", "edit", "boilerplate", "cleanup", "clean", "sort", "typo",
+    "grep", "commit", "tag", "copy", "move", "delete", "remove",
+})
+_LARGE_SCOPE_TOKENS = frozenset({
+    "multi", "large", "big", "epic", "suite", "migration", "project",
+    "comprehensive", "extensive", "full",
+})
+_SMALL_SCOPE_TOKENS = frozenset({
+    "tiny", "quick", "small", "single", "minor", "one-liner", "oneliner",
+})
 
 
 def find_collector() -> Path | None:
@@ -266,6 +342,267 @@ def parse_subscriptions(raw: str | None, usage_state=None) -> list:
     return parsed
 
 
+def _is_number(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _require_number(value, name: str) -> float:
+    if not _is_number(value):
+        raise ValueError(f"{name} must be a finite number")
+    return value
+
+
+def _require_budget(value) -> float:
+    budget = _require_number(value, "--budget")
+    if budget < 0:
+        raise ValueError("--budget must be >= 0")
+    return budget
+
+
+def _require_hours(value) -> float:
+    hours = _require_number(value, "--hours")
+    if hours <= 0:
+        raise ValueError("--hours must be > 0")
+    return hours
+
+
+def _tokenize_label(label: str) -> set[str]:
+    return {token for token in re.split(r"[^a-z0-9]+", str(label or "").lower()) if token}
+
+
+def classify_task_label(label: str) -> str:
+    """Classify a short generic task label into routine/judgment/reasoning."""
+    tokens = _tokenize_label(label)
+    if TIER_ROUTINE in tokens:
+        return TIER_ROUTINE
+    if TIER_JUDGMENT in tokens or "judgement" in tokens:
+        return TIER_JUDGMENT
+    if TIER_REASONING in tokens:
+        return TIER_REASONING
+    if tokens & _REASONING_TOKENS:
+        return TIER_REASONING
+    if tokens & _JUDGMENT_TOKENS:
+        return TIER_JUDGMENT
+    if tokens & _ROUTINE_TOKENS:
+        return TIER_ROUTINE
+    # Unknown generic labels are treated as middle-difficulty work rather
+    # than silently inheriting the old fixed default floor of 40.
+    return TIER_JUDGMENT
+
+
+def infer_task_profile(label: str) -> dict:
+    """Infer floor and AA-unit estimate from a short generic label locally."""
+    tokens = _tokenize_label(label)
+    tier = classify_task_label(label)
+    if tokens & _LARGE_SCOPE_TOKENS:
+        task_units = 2.0
+    elif tokens & _SMALL_SCOPE_TOKENS:
+        task_units = 0.5
+    else:
+        task_units = 1.0
+    return {
+        "tier": tier,
+        "quality_floor": TIER_FLOORS[tier],
+        "task_units": task_units,
+    }
+
+
+def resolve_route_profile(label: str, quality_floor, task_units) -> tuple[float, float]:
+    """Apply explicit --quality-floor/--task-units overrides to inferred values."""
+    profile = infer_task_profile(label)
+    floor = profile["quality_floor"] if quality_floor is None else _require_number(
+        quality_floor, "--quality-floor"
+    )
+    if floor < 0:
+        raise ValueError("--quality-floor must be >= 0")
+    units = profile["task_units"] if task_units is None else _require_number(
+        task_units, "--task-units"
+    )
+    if units <= 0:
+        raise ValueError("--task-units must be > 0")
+    return floor, units
+
+
+def validate_workload_object(workload) -> dict:
+    """Validate the strictly aggregate workload object and fill default floors."""
+    if not isinstance(workload, dict):
+        raise ValueError("--workload must be a JSON object")
+    unknown = sorted(set(workload) - WORKLOAD_INPUT_KEYS)
+    if unknown:
+        raise ValueError(
+            "workload contains unknown key(s): "
+            + ", ".join(unknown)
+            + "; only counts, units and optional floors are accepted"
+        )
+    if "counts" not in workload:
+        raise ValueError("workload must include counts")
+    if "units" not in workload:
+        raise ValueError("workload must include units")
+
+    counts_input = workload["counts"]
+    if not isinstance(counts_input, list) or len(counts_input) != 3:
+        raise ValueError("workload.counts must be an array of 3 integers")
+    counts = []
+    for index, value in enumerate(counts_input):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"workload.counts[{index}] must be an integer")
+        if value < 0:
+            raise ValueError(f"workload.counts[{index}] must be >= 0")
+        if value > MAX_COUNT_PER_TIER:
+            raise ValueError(
+                f"workload.counts[{index}] must be <= {MAX_COUNT_PER_TIER}"
+            )
+        counts.append(value)
+
+    units_input = workload["units"]
+    if not isinstance(units_input, list) or len(units_input) != 3:
+        raise ValueError("workload.units must be an array of 3 positive numbers")
+    units = []
+    for index, value in enumerate(units_input):
+        if not _is_number(value) or value <= 0:
+            raise ValueError(f"workload.units[{index}] must be a finite number > 0")
+        units.append(value)
+
+    if "floors" in workload:
+        floors_input = workload["floors"]
+        if not isinstance(floors_input, list) or len(floors_input) != 3:
+            raise ValueError("workload.floors must be an array of 3 numbers")
+        floors = []
+        for index, value in enumerate(floors_input):
+            if not _is_number(value):
+                raise ValueError(f"workload.floors[{index}] must be a finite number")
+            if value < 0:
+                raise ValueError(f"workload.floors[{index}] must be >= 0")
+            floors.append(value)
+    else:
+        floors = list(DEFAULT_WORKLOAD_FLOORS)
+
+    return {"counts": counts, "units": units, "floors": floors}
+
+
+def parse_workload_json(raw: str) -> dict:
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"--workload is not valid JSON: {exc}") from None
+    return validate_workload_object(parsed)
+
+
+def sanitize_subscriptions(subscriptions) -> list:
+    """Keep only validated subscription fields; reject unknown keys."""
+    if not isinstance(subscriptions, list) or not subscriptions:
+        raise ValueError("subscriptions must be a non-empty list")
+    sanitized = []
+    for index, item in enumerate(subscriptions):
+        if not isinstance(item, dict):
+            raise ValueError(f"subscriptions[{index}] must be an object")
+        unknown = sorted(set(item) - SUBSCRIPTION_KEYS)
+        if unknown:
+            raise ValueError(
+                f"subscriptions[{index}] contains unknown key(s): "
+                + ", ".join(unknown)
+            )
+        provider = item.get("provider")
+        plan = item.get("plan")
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError(f"subscriptions[{index}].provider must be a non-empty string")
+        if not isinstance(plan, str) or not plan.strip():
+            raise ValueError(f"subscriptions[{index}].plan must be a non-empty string")
+        entry = {"provider": provider, "plan": plan}
+        for key in ("monthly_usd", "weekly_allowance_usd"):
+            if key not in item:
+                continue
+            value = item[key]
+            if key == "weekly_allowance_usd" and value is None:
+                entry[key] = None
+                continue
+            if not _is_number(value) or value < 0:
+                raise ValueError(
+                    f"subscriptions[{index}].{key} must be a finite number >= 0"
+                )
+            entry[key] = value
+        sanitized.append(entry)
+    return sanitized
+
+
+def build_allocate_payload(
+    workload: dict,
+    budget,
+    hours,
+    subscriptions: list,
+    horizon: str,
+    usage_state: dict,
+) -> dict:
+    """Build the exact validated aggregate body for /api/v1/allocate."""
+    settings = validate_workload_object(workload)
+    validated_budget = _require_budget(budget)
+    validated_hours = _require_hours(hours)
+    if horizon not in HORIZON_CHOICES:
+        raise ValueError(
+            f"horizon must be one of {', '.join(HORIZON_CHOICES)}"
+        )
+    if not isinstance(usage_state, dict):
+        raise ValueError("usage_state must be an object")
+    sanitized_subs = sanitize_subscriptions(subscriptions)
+    filtered_usage = filter_usage_state_to_subscriptions(
+        strip_zero_usage_entries(usage_state), sanitized_subs
+    )
+    payload = {
+        "counts": settings["counts"],
+        "units": settings["units"],
+        "floors": settings["floors"],
+        "budget": validated_budget,
+        "hours": validated_hours,
+        "subscriptions": sanitized_subs,
+        "horizon": horizon,
+        "usage_state": filtered_usage,
+    }
+    # Defend the exact outgoing shape even if dict construction changes later.
+    return {key: payload[key] for key in ALLOCATE_PAYLOAD_KEYS}
+
+
+def sanitize_scenario_url(url):
+    """Drop private usage parameters if a server ever put them in a link."""
+    if not isinstance(url, str) or not url:
+        return url
+    parts = urllib.parse.urlsplit(url)
+    pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    safe_pairs = [
+        (key, value)
+        for key, value in pairs
+        if key not in PRIVATE_SCENARIO_QUERY_KEYS
+    ]
+    if len(safe_pairs) == len(pairs):
+        return url
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(safe_pairs), parts.fragment)
+    )
+
+
+def normalize_allocate_response(parsed: dict) -> dict:
+    for key in ("result", "data"):
+        candidate = parsed.get(key)
+        if isinstance(candidate, dict) and (
+            "plan" in candidate or "settings" in candidate
+        ):
+            parsed = candidate
+            break
+    if "error" in parsed and "plan" not in parsed and "settings" not in parsed:
+        raise ValueError(f"allocate endpoint error: {parsed['error']}")
+    response = {
+        "settings": parsed.get("settings"),
+        "plan": parsed.get("plan"),
+        "notes": parsed.get("notes", []),
+        "next": parsed.get("next"),
+        "scenario_url": sanitize_scenario_url(parsed.get("scenario_url")),
+    }
+    return {key: response[key] for key in ALLOCATE_RESPONSE_KEYS}
+
+
 def post_route(payload: dict) -> dict:
     url = os.environ.get("PARETOFRONT_ROUTE_URL") or DEFAULT_ROUTE_URL
     body = json.dumps(payload).encode("utf-8")
@@ -308,6 +645,51 @@ def post_route(payload: dict) -> dict:
         print(f"route.py: route endpoint error: {parsed['error']}", file=sys.stderr)
         raise SystemExit(1)
     return parsed
+
+
+def post_allocate(payload: dict) -> dict:
+    url = os.environ.get("PARETOFRONT_ALLOCATE_URL") or DEFAULT_ALLOCATE_URL
+    body = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "paretofront-skill/1.0 (+https://paretofront.net/skills/)",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            text = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        print(
+            f"route.py: allocate endpoint returned HTTP {exc.code}: {detail}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"route.py: allocate request to {url} failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        print(f"route.py: allocate endpoint returned non-JSON: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if not isinstance(parsed, dict):
+        print("route.py: allocate endpoint must return a JSON object", file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        return normalize_allocate_response(parsed)
+    except ValueError as exc:
+        print(f"route.py: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def print_allocate_result(result: dict) -> None:
+    print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
 def compact_entry(entry: dict) -> str:
@@ -369,8 +751,8 @@ def print_route_result(result: dict, top: int) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "ParetoFront helper: print local usage_state or route a generic "
-            "task label to a model given a quality floor and subscriptions."
+            "ParetoFront helper: print local usage_state, route a generic "
+            "task label, or allocate an aggregate workload."
         )
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -383,30 +765,57 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--route",
         action="store_true",
-        help="collect usage_state and POST a routing request",
+        help="infer a generic task's difficulty locally and POST a routing request",
+    )
+    mode.add_argument(
+        "--workload",
+        metavar="JSON",
+        help=(
+            'validated aggregate workload JSON, e.g. '
+            '\'{"counts":[10,0,2],"units":[1,1,1]}\' with optional floors; '
+            "never pass chunk descriptions"
+        ),
     )
     parser.add_argument(
         "--task",
-        default="code-edit",
-        help="short generic task label (never prompt text); default: code-edit",
+        default=DEFAULT_TASK_LABEL,
+        help=(
+            "short generic task label for --route (never prompt text); "
+            f"default: {DEFAULT_TASK_LABEL}"
+        ),
     )
     parser.add_argument(
         "--quality-floor",
         type=float,
-        default=40.0,
-        help="minimum model quality score; default: 40",
+        default=None,
+        help=(
+            "explicit minimum model quality score; default: inferred locally "
+            "from --task (routine 35, judgment 42, reasoning 47)"
+        ),
     )
     parser.add_argument(
         "--horizon",
         default="week",
-        choices=("5h", "week", "month"),
+        choices=HORIZON_CHOICES,
         help="allowance horizon; default: week",
     )
     parser.add_argument(
         "--task-units",
         type=float,
-        default=1.0,
-        help="AA task units for the task; default: 1",
+        default=None,
+        help="explicit AA task units for --route; default: inferred from --task",
+    )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=DEFAULT_WORKLOAD_BUDGET,
+        help=f"amortized budget cap for --workload; default: {DEFAULT_WORKLOAD_BUDGET}",
+    )
+    parser.add_argument(
+        "--hours",
+        type=float,
+        default=DEFAULT_WORKLOAD_HOURS,
+        help=f"deadline in hours from now for --workload; default: {DEFAULT_WORKLOAD_HOURS}",
     )
     parser.add_argument(
         "--reserve-fraction",
@@ -442,6 +851,27 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    workload = None
+    route_floor = None
+    route_units = None
+    if args.workload is not None:
+        try:
+            workload = parse_workload_json(args.workload)
+            _require_budget(args.budget)
+            _require_hours(args.hours)
+        except ValueError as exc:
+            print(f"route.py: {exc}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            route_floor, route_units = resolve_route_profile(
+                args.task, args.quality_floor, args.task_units
+            )
+        except ValueError as exc:
+            print(f"route.py: {exc}", file=sys.stderr)
+            return 2
+
     usage_state = collect_usage_state()
     if args.print_usage:
         print(json.dumps(usage_state, indent=2))
@@ -460,11 +890,27 @@ def main(argv: list[str] | None = None) -> int:
                       f"{'provider' if pct is not None else 'unknown'}")
         return 0
     subscriptions = parse_subscriptions(args.subscriptions, usage_state)
+    if args.workload is not None:
+        try:
+            payload = build_allocate_payload(
+                workload,
+                args.budget,
+                args.hours,
+                subscriptions,
+                args.horizon,
+                usage_state,
+            )
+        except ValueError as exc:
+            print(f"route.py: {exc}", file=sys.stderr)
+            return 2
+        result = post_allocate(payload)
+        print_allocate_result(result)
+        return 0
     payload = {
         "horizon": args.horizon,
         "task": args.task,
-        "quality_floor": args.quality_floor,
-        "task_units": args.task_units,
+        "quality_floor": route_floor,
+        "task_units": route_units,
         "subscriptions": subscriptions,
         "usage_state": filter_usage_state_to_subscriptions(
             strip_zero_usage_entries(usage_state), subscriptions

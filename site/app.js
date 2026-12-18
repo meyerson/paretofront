@@ -15,13 +15,11 @@
   var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   var UNCERTAINTY_PARAMS = {
     sigma_intelligence: 'unc_i',
-    sigma_log_cost: 'unc_c',
-    sigma_log_assumed_allowance: 'unc_a'
+    sigma_log_cost: 'unc_c'
   };
   var UNCERTAINTY_FIELDS = {
     sigma_intelligence: 'unc-sigma-intelligence',
-    sigma_log_cost: 'unc-sigma-log-cost',
-    sigma_log_assumed_allowance: 'unc-sigma-log-assumed-allowance'
+    sigma_log_cost: 'unc-sigma-log-cost'
   };
 
   var snapshot = null;
@@ -92,16 +90,16 @@
       case 'monthly': return 'Monthly';
       case 'weekly': return 'Weekly';
       case '5h': return '5-hour';
-      case 'assumed_1:1': return 'Assumed 1:1';
+      case 'unknown_allowance': return 'Unknown';
       case 'weekly_allowance_override': return 'Weekly override';
-      case 'free_plan': return 'Free (unmetered)';
+      case 'free_plan': return 'Free (limit unknown)';
       default: return cap ? String(cap) : '—';
     }
   }
   function assumptionNote(row) {
     if (row.provider === 'opencode-go') return 'Published per-model allowance';
     if (row.binding_cap === 'weekly_allowance_override') return 'Your weekly allowance override';
-    if (row.binding_cap === 'assumed_1:1') return 'Assumed 1:1 weekly allowance';
+    if (row.binding_cap === 'free_plan') return 'Free tier · unpublished limits';
     return row.allowance_source || '—';
   }
   function providerBadgeText(row) {
@@ -300,8 +298,7 @@
     if (hint) {
       hint.textContent = 'Defaults: sigma_I = ' + defaults.sigma_intelligence +
         ' index points; sigma_lnC = ' + defaults.sigma_log_cost +
-        '; sigma_lnA = ' + defaults.sigma_log_assumed_allowance +
-        ' (added only to assumed 1:1 allowances); ' + defaults.draws +
+        '; ' + defaults.draws +
         ' draws; ' + fmtPct(defaults.band) + ' band; fixed seed ' + defaults.seed +
         '. Larger sigma widens the band; zero sigma collapses the modeled uncertainty.';
     }
@@ -403,7 +400,7 @@
 
       if (provider.id === 'openai') {
         var details = el('details', 'advanced');
-        var summary = el('summary', null, 'Assumptions / advanced');
+        var summary = el('summary', null, 'Weekly allowance for budgeting');
         details.appendChild(summary);
         var advBody = el('div', 'advanced-body');
         var wLabel = el('label', null, 'Known weekly allowance (USD) — optional');
@@ -415,10 +412,10 @@
         wInput.step = 'any';
         wInput.inputMode = 'decimal';
         wInput.value = weeklyFromParams(params);
-        wInput.placeholder = 'Blank = 1:1 default';
+        wInput.placeholder = 'Unknown';
         var hintId = 'weekly-openai-hint';
         wInput.setAttribute('aria-describedby', hintId);
-        var hint = el('p', 'muted small', 'Paid ChatGPT plans: blank keeps the default 1:1 list-price assumption (weekly fee valued as allowance). Set this only if you know your weekly dollar allowance; Free is $0 and ignores this.');
+        var hint = el('p', 'muted small', 'Enter a weekly dollar allowance to include paid ChatGPT in cost comparisons. Leave blank if unknown. The plan price is not a quota.');
         hint.id = hintId;
         advBody.appendChild(wLabel);
         advBody.appendChild(wInput);
@@ -491,7 +488,7 @@
         var raw = readWeeklyRaw();
         if (raw !== null) {
           var n = Number(raw);
-          if (!isFinite(n) || n <= 0) weeklyError = 'Known weekly allowance must be a positive number (USD), or leave it blank for the 1:1 default.';
+          if (!isFinite(n) || n <= 0) weeklyError = 'Enter a positive weekly allowance (USD), or leave it blank if unknown.';
           else sub.weekly_allowance_usd = n;
         }
       }
@@ -520,9 +517,10 @@
   }
   function onCopyClick() {
     syncUrl();
-    var url = window.location.href;
+    var url = window.location.origin + window.location.pathname + window.location.search +
+      window.PFScenarioHash();
     function done(ok) {
-      setCopyStatus(ok ? 'Copied — link is on your clipboard.' : 'Copy failed — copy the URL from the address bar.');
+      setCopyStatus(ok ? 'Scenario copied without usage data.' : 'Could not copy the scenario link.');
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(function () { setCopyStatus(''); }, 2500);
     }
@@ -545,18 +543,21 @@
     meta.appendChild(document.createTextNode('AA index ' + fmtIndex(pick.intelligence) + ' · '));
     var badge = el('span', badgeClass(pick.provider), providerBadgeText(pick));
     meta.appendChild(badge);
-    if (pick.plan_name) meta.appendChild(document.createTextNode(' · ' + pick.plan_name));
+    if (pick.plan_name && !badge.textContent.endsWith(pick.plan_name)) meta.appendChild(document.createTextNode(' · ' + pick.plan_name));
     card.appendChild(meta);
     return card;
   }
   function samePick(a, b) { return !!(a && b && a.model_id === b.model_id); }
   function buildSentence(result) {
+    if (result.listPrice) return 'Artificial Analysis list prices compare the same benchmark across providers. These are reference prices, not your subscription costs.';
     var s = result.summary;
     var fee = fmtMoney(s.total_horizon_fee_usd, 2);
     var horizonLabel = (result.horizon && result.horizon.label ? String(result.horizon.label) : 'week').toLowerCase();
     var prefix = 'Over a ' + horizonLabel + ' you\u2019re allocating ' + fee + ' of subscriptions. ';
     var cheapest = s.cheapest, sweet = s.sweet_spot, quality = s.quality_pick;
-    if (!cheapest) return prefix + 'No models are available for this bundle.';
+    if (!cheapest) return prefix + 'No known cost for this bundle. Enter a weekly allowance to compare models.';
+    if (cheapest.cost === 0) return prefix + at(cheapest) +
+      ' has the lowest nominal cost. Check the workload planner for capacity constraints.';
     function at(pick) { return pick.name + ' at ' + fmtCost(pick.cost) + ' per AA task (AA index ' + fmtIndex(pick.intelligence) + ')'; }
     if (samePick(cheapest, sweet) && samePick(cheapest, quality)) {
       return prefix + 'Start with ' + at(cheapest) + ' \u2014 it is both the cheapest and the highest-quality option in this bundle.';
@@ -601,11 +602,16 @@
     var wrap = byId('chart');
     clear(wrap);
     var models = (result.models || []).filter(function (m) {
-      return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
+      return m && Number.isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
     var frontier = (result.frontier || []).filter(function (m) {
       return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
+    var basis = result.listPrice ? 'AA list price' : 'Effective cost';
+    byId('chart-heading').textContent = basis + ' vs. intelligence';
+    byId('uncertaintyPanel').hidden = !!result.listPrice;
+    byId('bandLegendLabel').parentNode.hidden = !!result.listPrice;
+    byId('chartCaption').textContent = '';
     if (!models.length) return;
 
     var W = 920, H = 540;
@@ -695,7 +701,7 @@
 
     var cheapest = result.summary && result.summary.cheapest;
     var quality = result.summary && result.summary.quality_pick;
-    var ariaLabel = 'Pareto chart: effective cost per AA task (log scale) versus AA Intelligence Index for ' +
+    var ariaLabel = 'Pareto chart: ' + basis + ' per AA task (log scale) versus AA Intelligence Index for ' +
       models.length + ' models. Frontier has ' + frontier.length + ' models.' +
       (cheapest ? ' Cheapest is ' + cheapest.name + ' at ' + fmtCost(cheapest.cost) + ' per task.' : '') +
       (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '') +
@@ -733,7 +739,7 @@
     // Axis titles
     svg.appendChild(svgEl('text', {
       x: margin.left + plotW / 2, y: H - 14, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155'
-    }, 'Effective cost per AA task (USD, log scale)'));
+    }, basis + ' per AA task (USD, log scale)'));
     svg.appendChild(svgEl('text', {
       x: 18, y: margin.top + plotH / 2, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155',
       transform: 'rotate(-90 18 ' + (margin.top + plotH / 2) + ')'
@@ -741,7 +747,8 @@
 
     function tooltip(row) {
       var text = row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
-        '\nEffective ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
+        '\n' + basis + ' ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
+      if (result.listPrice) return text;
       if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
         text += '\nP(frontier) ' + fmtProb(row.frontier_probability) +
           (uncertainty && uncertainty.assumptions
@@ -907,9 +914,9 @@
     wrap.appendChild(svg);
     var caption = byId('chartCaption');
     if (caption) {
-      var captionText = result.models.length + ' models \u00b7 ' + frontier.length +
+      var captionText = models.length + ' models \u00b7 ' + frontier.length +
         ' on the deterministic frontier (amber halo + staircase). ' +
-        'Points on the staircase are never beaten on both price and intelligence by another point to their lower-left/right.';
+        'Each step marks a higher score at a higher price.';
       if (hasFree) {
         captionText += ' Green squares sit on the $0 free rail (OpenCode Free and ChatGPT Free); free-plan daily limits are unpublished and not modeled.';
       }
@@ -918,7 +925,6 @@
         captionText += ' Shaded band: ' + fmtPct(ua.band) + ' pointwise Monte Carlo envelope over ' +
           ua.draws + ' seeded draws (sigma_I=' + ua.sigma_intelligence +
           ', sigma_lnC=' + ua.sigma_log_cost +
-          ', sigma_lnA=' + ua.sigma_log_assumed_allowance +
           '); dotted slate line is the band median. Modeled sensitivity, not an Artificial Analysis confidence interval.';
       }
       caption.textContent = captionText;
@@ -945,7 +951,7 @@
       tr.appendChild(provCell);
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
       tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
-      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
+      tr.appendChild(el('td', 'num', fmtCost(result.listPrice ? row.effectiveCost : row.cost)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
       tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
       tr.appendChild(el('td', null, humanCap(row.binding_cap)));
@@ -958,7 +964,7 @@
     var body = byId('allTableBody');
     clear(body);
     var sorted = (result.models || []).slice().sort(function (a, b) {
-      return (a.cost - b.cost) || (b.intelligence - a.intelligence);
+      return ((a.cost ?? Infinity) - (b.cost ?? Infinity)) || (b.intelligence - a.intelligence);
     });
     sorted.forEach(function (row) {
       var tr = document.createElement('tr');
@@ -978,7 +984,7 @@
       var provCell = el('td', null);
       provCell.appendChild(badgeSpan(row));
       tr.appendChild(provCell);
-      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
+      tr.appendChild(el('td', 'num', fmtCost(result.listPrice ? row.effectiveCost : row.cost)));
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
       tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
@@ -992,6 +998,25 @@
   }
 
   // ---------- Render orchestration ----------
+  var preferredBasis;
+  function comparisonView(result) {
+    var unpriced = result.models.filter(function (row) {
+      return row.provider === 'openai' && row.cost === null;
+    }).sort(function (a, b) { return b.intelligence - a.intelligence; });
+    var select = byId('priceBasis');
+    select.options[1].disabled = !result.frontier.length;
+    select.value = !result.frontier.length ? 'list' : preferredBasis || (unpriced.length ? 'list' : 'effective');
+    var note = byId('openaiNote');
+    note.hidden = !unpriced.length;
+    if (unpriced.length) {
+      note.firstElementChild.textContent = unpriced.length + ' OpenAI models have scores but no published subscription allowance. Highest: ' +
+        unpriced[0].name + ' (AA ' + fmtIndex(unpriced[0].intelligence) + ').';
+    }
+    var list = select.value === 'list';
+    byId('frontier-heading').textContent = list ? 'AA list-price frontier' : 'Subscription cost frontier';
+    return list ? window.ParetoCore.listPriceView(result) : result;
+  }
+
   function render() {
     if (!snapshot || !catalog) return;
     var loading = byId('loadingText');
@@ -999,6 +1024,11 @@
     syncUrl();
 
     var collected = collectSubscriptions();
+    var options = {
+      subscriptions: collected.weeklyError ? [] : collected.subscriptions,
+      horizon: selectedHorizon()
+    };
+    window.PFPlanner(snapshot, options);
     var empty = byId('emptyState');
     if (collected.weeklyError) {
       showError(collected.weeklyError);
@@ -1015,17 +1045,16 @@
 
     var result;
     try {
-      result = window.ParetoCore.rankModels(snapshot, {
-        subscriptions: collected.subscriptions,
-        horizon: selectedHorizon(),
+      result = window.ParetoCore.rankModels(snapshot, Object.assign({}, options, {
         uncertainty: selectedUncertainty()
-      });
+      }));
     } catch (err) {
       hideResultsSections();
       showError(err && err.message ? err.message : String(err));
       return;
     }
     try {
+      result = comparisonView(result);
       renderRecommendation(result);
       renderChart(result);
       byId('chartSection').hidden = false;
@@ -1051,6 +1080,14 @@
 
   // ---------- Init ----------
   function init() {
+    byId('priceBasis').addEventListener('change', function () {
+      preferredBasis = this.value;
+      render();
+    });
+    byId('openaiNote').querySelector('a').addEventListener('click', function () {
+      byId('advanced-openai').open = true;
+      byId('weekly-openai').focus();
+    });
     var horizonRadios = document.querySelectorAll('input[name="horizon"]');
     Array.prototype.forEach.call(horizonRadios, function (radio) {
       radio.addEventListener('change', render);

@@ -3,9 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ParetoFront — pick models inside subscriptions you already pay for</title>
+<title>ParetoFront — workload planner for subscriptions you already pay for</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
 <link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./planner.css">
+<link rel="stylesheet" href="./plan-charts.css">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to results</a>
@@ -14,10 +16,12 @@
   <div class="wrap header-inner">
     <div class="brand-block">
       <p class="brand">ParetoFront</p>
-      <p class="tagline">Pick models inside subscriptions you already pay for — effective cost per task, not list price.</p>
+      <p class="tagline">Match each task to a model within your budget.</p>
     </div>
     <nav class="header-nav" aria-label="Page sections">
-      <a href="#chart">Chart</a>
+      <a href="#planner">Workload planner</a>
+      <a href="#subscriptions">Subscriptions</a>
+      <a href="#recommendation">Model frontier</a>
       <a href="#api">API &amp; MCP</a>
       <a href="./math.html">Math</a>
     </nav>
@@ -25,8 +29,11 @@
 </header>
 
 <main id="main" class="wrap">
+  <!-- Workload planner -->
+  <section id="planner"></section>
+
   <!-- Controls -->
-  <section class="card controls" aria-labelledby="controls-heading">
+  <section class="card controls" id="subscriptions" aria-labelledby="controls-heading">
     <h2 id="controls-heading" class="visually-hidden">Controls</h2>
 
     <div class="error-box" id="errorBox" role="alert" hidden>
@@ -40,7 +47,7 @@
 
     <div class="controls-row">
       <fieldset class="horizon-fieldset">
-        <legend>Horizon</legend>
+        <legend>Amortization horizon</legend>
         <div class="segmented" role="radiogroup" aria-label="Horizon">
           <label class="seg">
             <input type="radio" name="horizon" value="5h">
@@ -78,6 +85,16 @@
       </div>
 
       <div id="recommendation" hidden>
+        <div class="comparison-mode">
+          <h2>Model frontier</h2>
+          <label>Compare by
+            <select id="priceBasis">
+              <option value="list">AA list price</option>
+              <option value="effective">Subscription cost</option>
+            </select>
+          </label>
+        </div>
+        <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to include them in subscription budgeting.</p>
         <p class="recommendation-sentence" id="recommendationSentence"></p>
         <div class="pick-cards" id="pickCards"></div>
       </div>
@@ -85,7 +102,7 @@
 
     <section class="card chart-card" id="chartSection" hidden aria-labelledby="chart-heading">
       <h2 id="chart-heading">Effective cost vs. intelligence</h2>
-      <p class="muted small">Each point is one model, priced by spreading its subscription fee over the allowance it can actually use in the selected horizon. Hover or focus a point for details. <a href="./math.html">How the Pareto math and uncertainty band work &rarr;</a></p>
+      <p class="muted small">Hover or focus a point for details. <a href="./math.html">How the Pareto math and uncertainty band work &rarr;</a></p>
 
       <div class="legend" aria-label="Chart legend">
         <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> OpenCode Go model</span>
@@ -105,9 +122,6 @@
           </label>
           <label class="field">log-cost &sigma; (ln)
             <input type="number" id="unc-sigma-log-cost" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log effective cost">
-          </label>
-          <label class="field">assumed-allowance &sigma; (ln)
-            <input type="number" id="unc-sigma-log-assumed-allowance" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log assumed Codex allowance">
           </label>
           <label class="field">Monte Carlo draws
             <select id="unc-draws">
@@ -162,7 +176,7 @@
         <summary id="allModelsSummary">All models</summary>
         <div class="table-scroll">
           <table class="data-table" id="allTable">
-            <caption class="visually-hidden">All models ranked by effective cost per task</caption>
+            <caption class="visually-hidden">All models ranked by selected price per task</caption>
             <thead>
               <tr>
                 <th scope="col"><span class="visually-hidden">Frontier</span></th>
@@ -186,9 +200,12 @@
 
   <!-- API / MCP -->
   <section class="card" id="api" aria-labelledby="api-heading">
-    <h2 id="api-heading">Long-running agents: API &amp; MCP</h2>
-    <p>The same ranking runs headless for agents. Subscriptions are input context only — plans, never API keys or account
-      secrets — and the horizon is first-class: <code>5h</code>, <code>week</code>, <code>month</code>, or <code>{"days": N}</code>.</p>
+    <h2 id="api-heading">Plan with your assistant</h2>
+    <p>Install the <a href="/skills/paretofront/SKILL.md">ParetoFront skill</a> or connect the MCP server below.
+      Ask your assistant to plan a job, giving it your budget and deadline. It breaks the job into pieces and estimates their difficulty and size locally.</p>
+    <p>The skill uses the same local collector as <code>usage_stats</code>. The remote planner accepts aggregate counts, sizes, subscriptions and usage readings. It doesn’t need your prompts or credentials. Shared scenario links omit private quota readings.</p>
+    <h3>Allocate a workload</h3>
+    <pre><code>curl -s https://paretofront.net/api/v1/allocate -H 'content-type: application/json' -d '{"counts":[10,0,2],"budget":0.65,"hours":8}'</code></pre>
 
     <h3>Rank models</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/rank -H 'content-type: application/json' -d '{"horizon":"week"}'</code></pre>
@@ -206,6 +223,7 @@
     <ul>
       <li><code>subscription_catalog</code> — providers, plans and defaults</li>
       <li><code>rank_models</code> — frontier for a subscription bundle and horizon</li>
+      <li><code>allocate_workload</code> — match the pieces of a job to models within budget and quota</li>
       <li><code>plan_usage</code> — check planned tasks against remaining allowance</li>
       <li><code>route_task</code> — cheapest feasible model for a quality floor, task estimate, and remaining quota</li>
     </ul>
@@ -218,16 +236,19 @@
     <ul class="caveats">
       <li>Snapshot fetched at <span id="snapshotFetched">—</span>; model data refreshes via the snapshot.</li>
       <li>Artificial Analysis task costs are benchmark estimates, not actual bills.</li>
-      <li>ChatGPT paid plans (Go/Plus/Pro) do not publish weekly dollar allowances — the 1:1 list-price assumption is the default, or set your known weekly allowance above. ChatGPT Free ($0) is modeled as a limited trial for GPT-6 Luna only.</li>
-      <li>Free plans (ChatGPT Free and OpenCode Free/Zen) have $0 subscription and $0 effective cost per task; their unpublished daily/per-IP request limits are not modeled.</li>
+      <li>ChatGPT weekly dollar allowances are unpublished. A free model can cost $0 while its remaining capacity is unknown.</li>
       <li>Effective cost assumes you use the available subscription allowance over the selected horizon; inside the allowance marginal cost is $0.</li>
-      <li>The shaded band is a modeled Monte Carlo sensitivity envelope (defaults: &sigma;<sub>I</sub> = 1.5 index points, &sigma;<sub>ln&nbsp;C</sub> = 0.30, &sigma;<sub>ln&nbsp;A</sub> = 0.50 for assumed 1:1 Codex allowances; 90%, 2,000 seeded draws) &mdash; not an Artificial Analysis confidence interval. <a href="./math.html">Read the math</a>.</li>
+      <li>The shaded band shows modeled sensitivity (90%, 2,000 seeded draws by default), not an Artificial Analysis confidence interval. <a href="./math.html">Read the math</a>.</li>
     </ul>
     <p class="muted small">Ranking runs locally in your browser from a static snapshot. Intelligence and task-cost data by <a href="https://artificialanalysis.ai/" rel="noopener">Artificial Analysis</a> via its Data API.</p>
   </div>
 </footer>
 
-<script src="./core.js"></script>
-<script src="./app.js"></script>
+<script src="./core.js?v=planner"></script>
+<script src="./capacity.js"></script>
+<script src="./allocator.js"></script>
+<script src="./plan-charts.js"></script>
+<script src="./planner.js"></script>
+<script src="./app.js?v=planner"></script>
 </body>
 </html>

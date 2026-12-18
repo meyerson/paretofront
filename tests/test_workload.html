@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workload HTTP and MCP integration</title>
+<pre id="status">Build dist/worker.js and serve the repository root.</pre>
+<script type="module">
+const status = document.querySelector('#status');
+try {
+  await import('./workload.mjs');
+  status.textContent = 'PASS';
+} catch (error) {
+  status.textContent = `FAIL: ${error.message}\n${error.stack}`;
+}
+</script>

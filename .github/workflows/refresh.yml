@@ -11,6 +11,7 @@ on:
       - "site/**"
       - "worker/**"
       - "scripts/**"
+      - "skills/paretofront/**"
       - "Justfile"
       - "tests/**"
       - ".github/workflows/refresh.yml"
@@ -77,6 +78,9 @@ jobs:
 
       - name: Build Cloudflare Worker bundle
         run: python3 scripts/build_worker.py
+
+      - name: Check workload planner before deployment
+        run: node --experimental-default-type=module tests/workload.mjs
 
       - name: Deploy Worker to Cloudflare
         id: deploy

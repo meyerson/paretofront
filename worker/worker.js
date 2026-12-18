@@ -142,6 +142,200 @@ function horizonSchema() {
   };
 }
 
+const ALLOCATE_FIELDS = new Set([
+  "counts", "units", "floors", "budget", "hours", "freeUnits",
+  "subscriptions", "horizon", "usage_state",
+]);
+const ALLOCATE_DEFAULTS = {
+  counts: [10, 0, 2],
+  units: [1, 1, 1],
+  floors: [35, 42, 47],
+  budget: 0.65,
+  hours: 8,
+  freeUnits: null,
+};
+const ALLOCATE_EPS = 1e-9;
+const PROVIDER_PARAM_KEYS = {
+  "opencode-go": "go",
+  opencode: "opencode",
+  openai: "codex",
+};
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function allocateTierArray(value, name, valid, expected) {
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw new Error(name + " must be an array of 3 numbers");
+  }
+  return value.map(function (item, index) {
+    if (typeof item !== "number" || !Number.isFinite(item) || !valid(item)) {
+      throw new Error(name + "[" + index + "] must be " + expected);
+    }
+    return item;
+  });
+}
+
+function allocateNumber(value, name, valid, expected) {
+  if (typeof value !== "number" || !Number.isFinite(value) || !valid(value)) {
+    throw new Error(name + " must be " + expected);
+  }
+  return value;
+}
+
+function validateAllocateRequest(input, snapshot, Core) {
+  if (!isPlainObject(input)) {
+    throw new Error("Request body must be a JSON object");
+  }
+  Object.keys(input).forEach(function (key) {
+    if (!ALLOCATE_FIELDS.has(key)) {
+      throw new Error("Unexpected field '" + key + "'");
+    }
+  });
+  const counts = input.counts === undefined
+    ? ALLOCATE_DEFAULTS.counts.slice()
+    : allocateTierArray(
+      input.counts, "counts",
+      function (n) { return Number.isInteger(n) && n >= 0 && n <= 20; },
+      "an integer between 0 and 20"
+    );
+  const units = input.units === undefined
+    ? ALLOCATE_DEFAULTS.units.slice()
+    : allocateTierArray(
+      input.units, "units",
+      function (n) { return n > 0; },
+      "a finite number > 0"
+    );
+  const floors = input.floors === undefined
+    ? ALLOCATE_DEFAULTS.floors.slice()
+    : allocateTierArray(
+      input.floors, "floors",
+      function (n) { return n >= 0; },
+      "a finite number >= 0"
+    );
+  const budget = input.budget === undefined
+    ? ALLOCATE_DEFAULTS.budget
+    : allocateNumber(input.budget, "budget", function (n) { return n >= 0; }, "a finite number >= 0");
+  const hours = input.hours === undefined
+    ? ALLOCATE_DEFAULTS.hours
+    : allocateNumber(input.hours, "hours", function (n) { return n > 0; }, "a finite number > 0");
+  let freeUnits = null;
+  if (input.freeUnits !== undefined && input.freeUnits !== null) {
+    freeUnits = allocateNumber(
+      input.freeUnits, "freeUnits",
+      function (n) { return n >= 0; }, "null or a finite number >= 0"
+    );
+  }
+  const options = {};
+  if (input.subscriptions !== undefined) options.subscriptions = input.subscriptions;
+  if (input.horizon !== undefined) options.horizon = input.horizon;
+  const normalizedSubscriptions = Core.normalizeSubscriptions(snapshot, options.subscriptions);
+  const horizon = Core.parseHorizon(options.horizon);
+  let usage = null;
+  if (input.usage_state !== undefined && input.usage_state !== null) {
+    if (!isPlainObject(input.usage_state)) {
+      throw new Error("usage_state must be an object");
+    }
+    usage = input.usage_state;
+  }
+  return {
+    counts, units, floors, budget, hours, freeUnits, usage,
+    options, normalizedSubscriptions, horizon,
+  };
+}
+
+function allocateScenarioUrl(snapshot, subscriptions, horizon, publicSettings) {
+  const providers =
+    snapshot.catalog && Array.isArray(snapshot.catalog.providers)
+      ? snapshot.catalog.providers
+      : [];
+  const active = {};
+  subscriptions.forEach(function (sub) {
+    active[sub.provider] = sub.plan;
+  });
+  const parts = [];
+  providers.forEach(function (provider) {
+    if (!provider || typeof provider.id !== "string") return;
+    const key = PROVIDER_PARAM_KEYS[provider.id] || provider.id;
+    const value = active[provider.id] || "off";
+    parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(value));
+  });
+  const horizonKey = horizon && horizon.key ? String(horizon.key) : "week";
+  parts.push("horizon=" + encodeURIComponent(horizonKey));
+  const openai = subscriptions.find(function (sub) {
+    return sub.provider === "openai";
+  });
+  if (openai && typeof openai.weekly_allowance_usd === "number" &&
+      openai.weekly_allowance_usd > 0) {
+    parts.push("codex_weekly=" + encodeURIComponent(String(openai.weekly_allowance_usd)));
+  }
+  return "https://paretofront.net/?" + parts.join("&") +
+    "#workload=" + encodeURIComponent(JSON.stringify(publicSettings));
+}
+
+function allocateWorkload(input) {
+  const Core = ParetoCore;
+  const validated = validateAllocateRequest(input, __SNAPSHOT__, Core);
+  const publicSettings = {
+    counts: validated.counts,
+    units: validated.units,
+    floors: validated.floors,
+    budget: validated.budget,
+    hours: validated.hours,
+    freeUnits: validated.freeUnits,
+  };
+  const settings = Object.assign({}, publicSettings, { usage: validated.usage });
+  const capacity = globalThis.PFCapacity(__SNAPSHOT__, validated.options, settings);
+  if (!capacity || !Array.isArray(capacity.models)) {
+    throw new Error("PFCapacity failed to return models");
+  }
+  // The allocator's budget caps its output; the frontier is budget-independent
+  // and the last affordable / next-over-budget plans are selected below.
+  const allocationSettings = Object.assign({}, settings);
+  delete allocationSettings.budget;
+  const plans = globalThis.PFAllocate(capacity.models, allocationSettings);
+  if (!Array.isArray(plans)) {
+    throw new Error("PFAllocate failed to return plans");
+  }
+  let plan = { cost: 0, covered: 0, quality: 0, rows: [] };
+  let next = null;
+  plans.forEach(function (candidate) {
+    if (!candidate || typeof candidate !== "object") return;
+    if (typeof candidate.cost !== "number" || !Number.isFinite(candidate.cost)) return;
+    if (candidate.cost <= publicSettings.budget + ALLOCATE_EPS) {
+      plan = candidate;
+    } else if (next === null) {
+      next = candidate;
+    }
+  });
+  return {
+    settings: publicSettings,
+    plan: plan,
+    next: next,
+    notes: Array.isArray(capacity.notes) ? capacity.notes : [],
+    scenario_url: allocateScenarioUrl(
+      __SNAPSHOT__,
+      validated.normalizedSubscriptions,
+      validated.horizon,
+      publicSettings
+    ),
+  };
+}
+
+const usageStateSchema = {
+  type: "object",
+  description: "Aggregate usage_state from the local usage_stats collector. Never include credentials or logs.",
+  properties: {
+    version: { type: "integer", enum: [1] },
+    subscriptions: { type: "object", description: "Provider/plan readings with quota windows" },
+    windows: { type: "object" },
+    exhausted_model_ids: { type: "array", items: { type: "string" } },
+    used_allowance_usd: { type: "object", additionalProperties: { type: "number" } },
+  },
+  additionalProperties: false,
+};
+
 const MCP_TOOLS = [
   {
     name: "subscription_catalog",
@@ -176,18 +370,7 @@ const MCP_TOOLS = [
           type: "string",
           description: "ISO 8601 timestamp at which usage_state was measured",
         },
-        usage_state: {
-          type: "object",
-          description: "Allowance already used, keyed by model_id",
-          properties: {
-            used_allowance_usd: {
-              type: "object",
-              additionalProperties: { type: "number" },
-              description: "Allowance USD already used, keyed by model_id",
-            },
-          },
-          additionalProperties: false,
-        },
+        usage_state: usageStateSchema,
         planned_tasks: {
           type: "array",
           description: "Planned tasks to test against remaining allowance, in order",
@@ -201,6 +384,56 @@ const MCP_TOOLS = [
             required: ["model_id", "count"],
           },
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "allocate_workload",
+    description:
+      "Allocate a workload of routine/easy, judgment/medium and reasoning/hard tasks across subscription pools within an amortized budget and deadline. Infer the three counts and AA-unit sizes locally from the task description; do not ask the user for quality floors (defaults are fine). Never send raw task content, prompts, or secrets: send only aggregate counts, units, settings and optional usage_state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        counts: {
+          type: "array",
+          items: { type: "integer", minimum: 0, maximum: 20 },
+          minItems: 3,
+          maxItems: 3,
+          description: "Task counts per difficulty [routine/easy, judgment/medium, reasoning/hard], integers 0-20 each (default [10,0,2])",
+        },
+        units: {
+          type: "array",
+          items: { type: "number", exclusiveMinimum: 0 },
+          minItems: 3,
+          maxItems: 3,
+          description: "AA units per task for each difficulty (default [1,1,1])",
+        },
+        floors: {
+          type: "array",
+          items: { type: "number", minimum: 0 },
+          minItems: 3,
+          maxItems: 3,
+          description: "Minimum AA Intelligence Index per difficulty (default [35,42,47])",
+        },
+        budget: {
+          type: "number",
+          minimum: 0,
+          description: "Amortized USD budget cap (default 0.65)",
+        },
+        hours: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description: "Deadline in hours from now (default 8)",
+        },
+        freeUnits: {
+          type: ["number", "null"],
+          minimum: 0,
+          description: "Assumed AA units available per free subscription by the deadline (default null = exclude)",
+        },
+        subscriptions: subscriptionSchema(),
+        horizon: horizonSchema(),
+        usage_state: usageStateSchema,
       },
       additionalProperties: false,
     },
@@ -227,18 +460,7 @@ const MCP_TOOLS = [
         },
         subscriptions: subscriptionSchema(),
         horizon: horizonSchema(),
-        usage_state: {
-          type: "object",
-          description: "Allowance already used, keyed by model_id",
-          properties: {
-            used_allowance_usd: {
-              type: "object",
-              additionalProperties: { type: "number" },
-              description: "Allowance USD already used, keyed by model_id",
-            },
-          },
-          additionalProperties: false,
-        },
+        usage_state: usageStateSchema,
       },
       additionalProperties: false,
     },
@@ -282,6 +504,8 @@ function handleMcpMessage(message) {
         try {
           if (name === "subscription_catalog") {
             data = ParetoCore.subscriptionCatalog(__SNAPSHOT__);
+          } else if (name === "allocate_workload") {
+            data = allocateWorkload(args);
           } else if (name === "rank_models") {
             data = ParetoCore.rankModels(__SNAPSHOT__, args);
           } else if (name === "plan_usage") {
@@ -363,11 +587,13 @@ async function handleApiRankPlan(request, pathname) {
   }
   try {
     const data =
-      pathname === "/api/v1/rank"
-        ? ParetoCore.rankModels(__SNAPSHOT__, body)
-        : pathname === "/api/v1/route"
-          ? ParetoCore.routeTask(__SNAPSHOT__, body)
-          : ParetoCore.planUsage(__SNAPSHOT__, body);
+      pathname === "/api/v1/allocate"
+        ? allocateWorkload(body)
+        : pathname === "/api/v1/rank"
+          ? ParetoCore.rankModels(__SNAPSHOT__, body)
+          : pathname === "/api/v1/route"
+            ? ParetoCore.routeTask(__SNAPSHOT__, body)
+            : ParetoCore.planUsage(__SNAPSHOT__, body);
     return jsonResponse(data, 200);
   } catch (error) {
     return jsonResponse({ error: error.message }, 400);
@@ -443,6 +669,16 @@ async function handleRequest(request) {
     );
   }
 
+  const asset = pathname.slice(1);
+  if (/\.(css|js)$/.test(asset) && Object.hasOwn(EMBEDDED, asset)) {
+    if (request.method !== "GET") return textResponse("Method not allowed", 405);
+    return assetResponse(
+      EMBEDDED[asset],
+      asset.endsWith(".css") ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8",
+      "no-cache"
+    );
+  }
+
   if (pathname === "/snapshot.json") {
     if (request.method !== "GET") return textResponse("Method not allowed", 405);
     return assetResponse(
@@ -478,6 +714,7 @@ async function handleRequest(request) {
   }
 
   if (
+    pathname === "/api/v1/allocate" ||
     pathname === "/api/v1/rank" ||
     pathname === "/api/v1/plan" ||
     pathname === "/api/v1/route"

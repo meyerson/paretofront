@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -430,13 +432,24 @@ def test_committed_snapshot_exists_and_has_expected_shape():
     assert snapshot["defaults"]["subscriptions"]
 
 
-def test_worker_bundle_sources_include_math_page_and_uncertainty():
+def test_worker_bundle_sources_include_math_page_and_uncertainty(tmp_path):
     worker_source = (ROOT / "worker" / "worker.js").read_text(encoding="utf-8")
-    builder_source = (ROOT / "scripts" / "build_worker.py").read_text(encoding="utf-8")
+    for directory in ("site", "worker", "skills"):
+        (tmp_path / directory).symlink_to(ROOT / directory, target_is_directory=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    builder = scripts / "build_worker.py"
+    builder.write_bytes((ROOT / "scripts" / builder.name).read_bytes())
+    (scripts / "usage_state.py").symlink_to(ROOT / "scripts" / "usage_state.py")
+    subprocess.run([sys.executable, str(builder)], check=True)
+    bundle = (tmp_path / "dist" / "worker.js").read_text(encoding="utf-8")
+    assets, _ = json.JSONDecoder().raw_decode(bundle.split("const EMBEDDED = ", 1)[1])
     assert (ROOT / "site" / "math.html").exists()
     assert "EMBEDDED.math_html" in worker_source
     assert '"/math.html"' in worker_source and '"/math"' in worker_source
     assert "function uncertaintySchema()" in worker_source
     assert "uncertainty: uncertaintySchema()" in worker_source
-    assert 'SITE / "math.html"' in builder_source
-    assert '"math_html": contents["math_html"]' in builder_source
+    assert assets["math_html"] == (ROOT / "site" / "math.html").read_text()
+    for name in ("allocator.js", "capacity.js", "plan-charts.js", "planner.js",
+                 "plan-charts.css", "planner.css"):
+        assert assets[name] == (ROOT / "site" / name).read_text()

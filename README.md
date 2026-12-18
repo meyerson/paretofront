@@ -24,10 +24,12 @@ over the next 5 hours / week / month?*
    cheapest frontier model, a sweet-spot pick, and the highest-intelligence
    (quality) pick.
 4. `ParetoCore.rankModels` also runs a seeded Monte Carlo sensitivity analysis
-   over normal AA-index noise and log-normal effective-cost noise (including
-   the unpublished OpenAI allowance for `assumed_1:1` plans), returning
+   over normal AA-index noise and log-normal effective-cost noise, returning
    `frontier_probability` per model and a pointwise quantile band over the
-   frontier envelope. The [math page](https://paretofront.net/math.html)
+   frontier envelope. OpenAI rows without `weekly_allowance_usd` have unknown
+   allowance (null effective cost) and do not enter the deterministic frontier
+   or Monte Carlo; the legacy `sigma_log_assumed_allowance` parameter is
+   accepted but inactive. The [math page](https://paretofront.net/math.html)
    documents the formulas and limits; see [Uncertainty](#uncertainty).
 5. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
    pass a portable `usage_state` v1 object (allowance already spent, per
@@ -42,6 +44,12 @@ over the next 5 hours / week / month?*
    floor plus rejected alternatives and why. `scripts/usage_state.py` builds
    `usage_state` from local OpenCode, Codex and Claude logs (and, optionally,
    the official OpenCode Go usage endpoint).
+7. The website, API and MCP share a workload planner (see
+   [Workload planner](#workload-planner-website)): defaults are 10 easy + 2
+   hard tasks, with editable AA Index quality floors, AA units per task, an
+   amortized budget and a deadline. It ranks an approximate frontier of
+   nondominated plans and allocates tasks across the selected subscriptions;
+   pasted `usage_state` v1 stays in browser memory only.
 
 System overview:
 
@@ -71,9 +79,9 @@ Providers and plans in the catalog:
 | `opencode-go` (OpenCode Go) | `go` | $10/mo | Per-model monthly allowance from the Go models endpoint |
 | `opencode-go` | `go-plus` | $40/mo | Per-model monthly allowance, plan-specific |
 | `opencode-go` | `go-teams` | $20/member/mo | Per-model monthly allowance, plan-specific |
-| `openai` (ChatGPT / Codex Pro) | `pro-100` | $100/mo | Unpublished dollar allowance |
-| `openai` | `pro-200` | $200/mo | Unpublished dollar allowance |
-| `openai` | `pro-500` | $500/mo | Unpublished dollar allowance |
+| `openai` (ChatGPT / Codex Pro) | `pro-100` | $100/mo | Unpublished allowance; unknown unless `weekly_allowance_usd` override |
+| `openai` | `pro-200` | $200/mo | Unpublished allowance; unknown unless `weekly_allowance_usd` override |
+| `openai` | `pro-500` | $500/mo | Unpublished allowance; unknown unless `weekly_allowance_usd` override |
 
 One subscription per provider per request. Default bundle (when none is
 given): OpenCode Go `go` + Codex Pro `pro-200`, horizon `week`.
@@ -94,9 +102,12 @@ effective_cost_per_task = horizon_fee_usd * aa_cost_per_task / horizon_allowance
   - weekly cap: `50% of monthly allowance * max(1, days / 7)`
   - monthly cap: `100% of monthly allowance * max(1, days / 30.333)`
   - The binding cap is returned as `binding_cap` (`5h` / `weekly` / `monthly`).
-- **Codex allowance** is read from the signed-in Codex app-server. The
-  subscription fee does not determine a dollar balance. An explicit
-  `weekly_allowance_usd` supplies a separate user-defined dollar model.
+- **Codex / OpenAI paid plans** have an unpublished dollar allowance. Without
+  a `weekly_allowance_usd` override the allowance is unknown
+  (`binding_cap = "unknown_allowance"`, effective cost `null`); it is never
+  inferred 1:1 from the subscription fee. An explicit `weekly_allowance_usd`
+  supplies a separate user-defined dollar model (`binding_cap =
+  "weekly_allowance_override"`).
 - **Shared subscription allowance** (`usage_state` v1): a subscription's
   consumption fraction is `sum(used_i / allowance_i)` across its models
   (a provider-reported window percentage overrides this); per-model
@@ -117,6 +128,53 @@ Caveats:
   the dollar cost of a future task.
 - The frontier is only as good as the snapshot (next section).
 
+## Workload planner (website)
+
+Ask your assistant to **use ParetoFront to plan this job within $1 over 8 hours**.
+The skill breaks the job into pieces locally, estimates difficulty and size,
+and uses the same collector as `--usage-stats`. Only aggregate inputs go to
+`POST /api/v1/allocate` or the `allocate_workload` MCP tool. The returned
+scenario link reproduces the workload without private usage readings.
+To include those in the browser, paste `route.py --print-usage` output under
+advanced settings. The browser and Worker share `site/capacity.js` and
+`site/allocator.js`.
+
+- **Workload defaults:** 10 easy + 2 hard tasks (0–20 per difficulty; medium
+  defaults to 0). Each difficulty has an editable AA Index quality floor
+  (defaults 35 / 42 / 47) and editable **AA units** per task (default 1.0 =
+   one standard Artificial Analysis task). Units scale cost and quota use.
+   For metered plans, each unit consumes `AA list cost / horizon allowance`
+   of the pool and costs that fraction of the horizon fee.
+- **Amortized budget, not cash:** the budget caps a plan's amortized cost —
+  the horizon subscription fee spread over planned tasks and allowance. The
+  subscriptions are prepaid, marginal tasks inside an allowance cost $0 cash,
+  and the planner never buys anything; raising the budget only lets the
+  accounting cost of work climb toward pricier or scarcer quota.
+- **Deadline:** the deadline in hours limits how much subscription quota is
+  available before it. Shorter deadlines shrink fast-reset (5-hour / weekly)
+  windows; provider reset times before the deadline are counted, or a pro-rata
+  refresh scenario is assumed when resets are unknown. It does **not** cap
+  execution runtime and does not change the selected amortization horizon.
+- **Unknown and free quotas:** unknown/free allowances are never inferred from
+  the fee. They are excluded and flagged as unknown unless you supply an
+  explicit assumed number of **AA units** for the deadline (`Assumed free
+  units`); provider usage percentages alone give no dollar quota. OpenAI rows
+  without `weekly_allowance_usd` are unknown allowance.
+- **Objective and approximation:** plans respect floors, shared-pool
+  capacities and the budget. The search maximizes **coverage** first (tasks
+   assigned), then summed AA scores (once per task), then hard-tier coverage.
+   The score is a proxy, not a probability or calibrated success forecast.
+  `PFAllocate` is a bounded, deterministic beam-search + greedy heuristic for
+  an NP-hard assignment problem, so the returned plan frontier is approximate,
+  not a proof of global optimality.
+- **Privacy:** pasted `usage_state` v1 JSON (or `{ "usage_state": ... }`) is
+  parsed and kept in browser memory only. It is never written to the URL and
+  never sent over the network.
+
+The model chart defaults to AA list prices across all providers when a paid
+OpenAI allowance is unknown. Switch to Subscription cost to compare priced
+plans. The chart switch does not change the planner's amortized budget.
+
 ## Uncertainty
 
 `rankModels` accepts an optional `uncertainty` object; defaults are:
@@ -125,7 +183,7 @@ Caveats:
 | --- | --- | --- |
 | `sigma_intelligence` | `1.5` | Normal noise on each model's AA Intelligence Index (points) |
 | `sigma_log_cost` | `0.30` | Log-normal noise on effective cost |
-| `sigma_log_assumed_allowance` | `0.50` | Extra log-normal noise for `assumed_1:1` OpenAI plans only |
+| `sigma_log_assumed_allowance` | `0.50` | Legacy compatibility parameter: accepted but inactive (core emits no `assumed_1:1` rows) |
 | `draws` | `2000` | Monte Carlo draws (integer 200–5000) |
 | `band` | `0.90` | Central quantile band width |
 | `seed` | `20261217` | Deterministic PRNG seed |
@@ -133,16 +191,18 @@ Caveats:
 Each draw samples `I_m ~ Normal(I_m, sigma_intelligence^2)` and
 `C_m ~ LogNormal(ln c_m, sigma_eff^2)`, marks the nondominated set, and
 accumulates `probabilities[model_id]` (`frontier_probability` on each row).
-The band sweeps 121 log-spaced cost budgets from `min c * exp(-2 sigma_eff)`
-to `max c * exp(+2 sigma_eff)`: at each budget `x`, the envelope is
-`Y_s(x) = max { I_m^s : C_m^s <= x }`, and the low/median/high curves are the
-pointwise empirical quantiles across draws (grid points with no affordable
-model are trimmed). Results appear as `uncertainty.band.{cost,low,median,high}`
-and per-row `frontier_probability`. These are **modeled sensitivity bands, not
-Artificial Analysis confidence intervals**; the deterministic ranking and
-summary picks do not depend on the draw. See the
-[math page](https://paretofront.net/math.html) for the full derivation and
-limitations.
+Rows with unknown allowance (OpenAI without `weekly_allowance_usd`, effective
+cost `null`) are excluded: they receive `frontier_probability = 0` and do not
+contribute to the band. The band sweeps 121 log-spaced cost budgets from `min c
+* exp(-2 sigma_eff)` to `max c * exp(+2 sigma_eff)`: at each budget `x`, the
+envelope is `Y_s(x) = max { I_m^s : C_m^s <= x }`, and the low/median/high
+curves are the pointwise empirical quantiles across draws (grid points with no
+affordable model are trimmed). Results appear as
+`uncertainty.band.{cost,low,median,high}` and per-row `frontier_probability`.
+These are **modeled sensitivity bands, not Artificial Analysis confidence
+intervals**; the deterministic ranking and summary picks do not depend on the
+draw. See the [math page](https://paretofront.net/math.html) for the full
+derivation and limitations.
 
 ## Snapshot provenance
 
@@ -205,11 +265,24 @@ Base URL: `https://paretofront.net`
 | `GET /api/v1/snapshot` | The static snapshot JSON |
 | `POST /api/v1/rank` | Rank models for a subscription bundle + horizon |
 | `POST /api/v1/plan` | Rank remaining allowance after usage/planned tasks |
+| `POST /api/v1/allocate` | Assign a workload by difficulty, budget and deadline |
 | `POST /api/v1/route` | Pick the cheapest feasible model above a quality floor for one task |
 | `GET /math.html` | Math and uncertainty documentation page |
 | `POST /mcp` | Remote MCP server (tools below) |
 
 The Worker also serves the static site.
+
+### Allocate a workload
+
+```sh
+curl -s https://paretofront.net/api/v1/allocate \
+  -H 'content-type: application/json' \
+  -d '{"counts":[10,0,2],"budget":0.65,"hours":8,"subscriptions":[{"provider":"opencode-go","plan":"go"}]}'
+```
+
+`counts` is ordered easy, medium, hard. The response contains `settings`,
+`plan`, the next upgrade (`next`), `notes` and a `scenario_url` that omits
+private usage. The skill infers the workload locally and sends aggregates.
 
 ### Rank
 
@@ -318,8 +391,8 @@ curl -s https://paretofront.net/api/v1/route \
 
 ### `usage_state` v1
 
-`usage_state` is a portable object accepted by `/api/v1/plan` and
-`/api/v1/route` (and the MCP `plan_usage` / `route_task` tools):
+`usage_state` is a portable object accepted by `/api/v1/plan`, `/api/v1/allocate`
+and `/api/v1/route` (MCP `plan_usage`, `allocate_workload` and `route_task`):
 
 ```
 {
@@ -451,6 +524,7 @@ Remote MCP endpoint: `https://paretofront.net/mcp`
 | `subscription_catalog` | — | `GET /api/v1/catalog` |
 | `rank_models` | `subscriptions`, `horizon`, optional `uncertainty` | `POST /api/v1/rank` |
 | `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
+| `allocate_workload` | `counts`, `units`, `floors`, `budget`, `hours`, `freeUnits`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/allocate` |
 | `route_task` | `task`, `quality_floor`, `task_units` / `task_tokens`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/route` |
 
 Example MCP client config:
@@ -552,6 +626,10 @@ snapshot and warns that deployment was skipped.
 site/
   snapshot.json   generated model snapshot (schema v1)
   core.js         ParetoCore: rankModels / planUsage / routeTask / subscriptionCatalog (+ uncertainty)
+  capacity.js     workload planner: pool capacity from core rows
+  allocator.js    workload planner: approximate plan frontier and allocation
+  planner.js      browser-only workload planner UI and local state
+  planner.css     workload planner styling
   index.html      static site (served by the Worker)
   math.html       math and uncertainty model documentation page
   styles.css

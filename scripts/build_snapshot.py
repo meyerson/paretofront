@@ -146,9 +146,9 @@ CATALOG: dict[str, Any] = {
             ],
             "allowance": {
                 "type": "unpublished",
-                "source": "assumed_1:1",
+                "source": "unknown_allowance",
                 "weekly_allowance_usd": None,
-                "note": "OpenAI publishes ChatGPT Free/Go/Plus and Pro pricing, but not weekly dollar allowances. Paid plans value weekly fee 1:1 with list-price usage by default; pass weekly_allowance_usd to model a known allowance. Free is a $0 limited trial modeled for GPT-6 Luna only.",
+                "note": "OpenAI publishes ChatGPT Free/Go/Plus and Pro pricing, but not weekly dollar allowances. Paid plans have unknown allowance unless weekly_allowance_usd is supplied (never inferred 1:1 from the fee). Free is a $0 limited trial modeled for GPT-6 Luna only.",
             },
         },
     ]
@@ -417,8 +417,8 @@ def build_snapshot(
             "days_per_month": 7 * (52 / 12),
             "horizon_fee_formula": "monthly_usd * horizon_days / (7 * 52 / 12)",
             "effective_cost_formula": "subscription_horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd",
-            "codex_pro_weekly_allowance": "OpenAI ChatGPT paid plans (Go/Plus/Pro): weekly dollar allowance unpublished; default 1:1 weekly fee; user may override weekly_allowance_usd",
-            "free_plans": "OpenAI/ChatGPT Free and OpenCode Free (Zen): $0 subscription fee, $0 effective cost per task, no dollar allowance; unpublished daily/free usage limits not modeled",
+            "codex_pro_weekly_allowance": "OpenAI ChatGPT paid plans (Go/Plus/Pro): weekly dollar allowance unpublished; unknown unless weekly_allowance_usd override is supplied (no default 1:1)",
+            "free_plans": "OpenAI/ChatGPT Free and OpenCode Free (Zen): $0 subscription fee, $0 effective cost per task, no published dollar allowance; unpublished daily/free usage limits not modeled. The website workload planner excludes or flags unknown/free quotas unless explicit assumed AA units are supplied",
             "aa_metric": "Artificial Analysis Intelligence Index and cost per task from the official Data API; attribution required; benchmark estimate, not an actual bill",
             **({"aa_intelligence_index_version": aa_index_version} if aa_index_version is not None else {}),
         },

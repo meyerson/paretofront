@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PFCapacity browser harness</title>
+</head>
+<body>
+<h1>PFCapacity browser harness</h1>
+<p id="status">running…</p>
+<ul id="results"></ul>
+<script src="../site/core.js"></script>
+<script src="../site/capacity.js"></script>
+<script>
+(function () {
+  'use strict';
+  var resultsEl = document.getElementById('results');
+  var statusEl = document.getElementById('status');
+  var failures = 0;
+  var EPS = 1e-6;
+  var COST_TOL = 0.000051;
+  var AS_OF = '2026-01-01T00:00:00Z';
+  var RESET_SOON = '2026-01-01T01:00:00Z';
+  var RESET_5H = '2026-01-01T05:00:00Z';
+  var RESET_TOO_LATE = '2026-01-01T03:00:00Z';
+  var RESET_WEEK = '2026-01-08T00:00:00Z';
+  var RESET_MONTH = '2026-01-31T00:00:00Z';
+
+  function check(name, condition) {
+    var li = document.createElement('li');
+    li.textContent = (condition ? 'PASS: ' : 'FAIL: ') + name;
+    resultsEl.appendChild(li);
+    if (!condition) failures += 1;
+  }
+  function finish() {
+    statusEl.textContent = failures === 0 ? 'PASS' : 'FAIL (' + failures + ' failures)';
+    document.title = statusEl.textContent + ': PFCapacity harness';
+  }
+  function eq(a, b) {
+    return typeof a === 'number' && typeof b === 'number' &&
+      isFinite(a) && isFinite(b) && Math.abs(a - b) <= EPS;
+  }
+  // Ranked fields are rounded (cost/aa cost 4dp, allowance 2dp), so allow
+  // that rounding slack on top of capacity's own rounding.
+  function burnEq(actual, expected) {
+    return typeof actual === 'number' && isFinite(actual) &&
+      Math.abs(actual - expected) <= EPS + Math.abs(expected) * 1e-3;
+  }
+  function indexById(models) {
+    var map = {};
+    (models || []).forEach(function (row) { map[row.id] = row; });
+    return map;
+  }
+  function notesText(result) {
+    return result && Array.isArray(result.notes) ? result.notes.join(' ') : '';
+  }
+  function notesMatch(result, pattern) {
+    return pattern.test(notesText(result));
+  }
+  function rowShapeOk(models) {
+    return Array.isArray(models) && models.every(function (row) {
+      return Object.keys(row).sort().join(',') === 'burn,capacity,cost,id,name,pool,score';
+    });
+  }
+  function resultShapeOk(result) {
+    return !!result && Array.isArray(result.models) && Array.isArray(result.notes) &&
+      result.notes.every(function (note) { return typeof note === 'string'; });
+  }
+  function sharedCapacity(models) {
+    if (!Array.isArray(models) || models.length === 0) return null;
+    var first = models[0].capacity;
+    return models.every(function (row) { return eq(row.capacity, first); }) ? first : null;
+  }
+
+  function settingsWith(overrides) {
+    var base = {
+      counts: [10, 0, 2],
+      floors: [35, 42, 47],
+      units: [1, 1, 1],
+      budget: 0.65,
+      hours: 2,
+      usage: null,
+      freeUnits: null
+    };
+    Object.keys(overrides || {}).forEach(function (key) { base[key] = overrides[key]; });
+    return base;
+  }
+  function goUsage(five, week, month) {
+    return {
+      version: 1,
+      subscriptions: {
+        'opencode-go/go': {
+          source: 'provider',
+          coverage: 'complete',
+          observed_at: AS_OF,
+          windows: { '5h': five, week: week, month: month }
+        }
+      }
+    };
+  }
+  function openaiUsage(five, week) {
+    return {
+      version: 1,
+      subscriptions: {
+        'openai/pro-200': {
+          source: 'provider',
+          coverage: 'complete',
+          observed_at: AS_OF,
+          windows: { '5h': five, week: week }
+        }
+      }
+    };
+  }
+
+  fetch('../site/snapshot.json').then(function (response) {
+    if (!response.ok) throw new Error('snapshot fetch failed: HTTP ' + response.status);
+    return response.json();
+  }).then(function (snapshot) {
+    function runCapacity(label, options, settings) {
+      try {
+        return window.PFCapacity(snapshot, options, settings);
+      } catch (e) {
+        check(label + ': PFCapacity does not throw (' + e.message + ')', false);
+        return null;
+      }
+    }
+
+    check('PFCapacity exposed', typeof window.PFCapacity === 'function');
+    check('ParetoCore exposed', typeof window.ParetoCore !== 'undefined');
+    if (typeof window.PFCapacity !== 'function' || typeof window.ParetoCore === 'undefined') {
+      finish();
+      return;
+    }
+
+    var goSubs = [{ provider: 'opencode-go', plan: 'go' }];
+    var goSettings = settingsWith({});
+    var minFloor = Math.min.apply(null, goSettings.floors);
+
+    // Unknown free pool: unpublished free limit must be excluded, not assumed.
+    var freeExcluded = runCapacity('free excluded', {
+      horizon: 'week',
+      subscriptions: [{ provider: 'opencode', plan: 'free' }]
+    }, settingsWith({}));
+    check('free excluded: result shape', resultShapeOk(freeExcluded));
+    check('free excluded: no free rows emitted', !!freeExcluded && freeExcluded.models.length === 0);
+    check('free excluded: unknown/unpublished noted',
+      !!freeExcluded && notesMatch(freeExcluded, /unknown|unpublished/i));
+
+    // Free pool with explicit freeUnits: rows included at the assumed capacity.
+    var freeOn = runCapacity('free enabled', {
+      horizon: 'week',
+      subscriptions: [{ provider: 'opencode', plan: 'free' }]
+    }, settingsWith({ freeUnits: 12 }));
+    check('free enabled: free rows emitted', !!freeOn && freeOn.models.length > 0);
+    check('free enabled: rows use free pool, cost 0, burn 1, capacity freeUnits',
+      !!freeOn && freeOn.models.every(function (row) {
+        return row.pool === 'opencode:free' && eq(row.cost, 0) &&
+          eq(row.burn, 1) && eq(row.capacity, 12);
+      }));
+    check('free enabled: assumed capacity noted',
+      !!freeOn && notesMatch(freeOn, /assum/i));
+    check('free enabled: exact row shape', !!freeOn && rowShapeOk(freeOn.models));
+
+    // Unknown OpenAI allowance: excluded without weekly_allowance_usd or provider readings.
+    var openaiExcluded = runCapacity('openai excluded', {
+      horizon: 'week',
+      subscriptions: [{ provider: 'openai', plan: 'pro-200' }]
+    }, settingsWith({}));
+    check('openai excluded: no openai rows emitted',
+      !!openaiExcluded && openaiExcluded.models.length === 0);
+    check('openai excluded: unknown/unpublished noted',
+      !!openaiExcluded && notesMatch(openaiExcluded, /unknown|unpublished|excluded/i));
+
+    // Paid Go: prices checked against rankModels for the same bundle/horizon,
+    // never against hardcoded per-model values.
+    var rankedGo = null;
+    try {
+      rankedGo = window.ParetoCore.rankModels(snapshot, {
+        horizon: 'week',
+        subscriptions: goSubs
+      });
+    } catch (e) {
+      check('rankModels go week does not throw (' + e.message + ')', false);
+    }
+    check('rankModels go week: rows with cost, allowance and aa cost',
+      !!rankedGo && Array.isArray(rankedGo.models) && rankedGo.models.length > 0 &&
+      rankedGo.models.every(function (row) {
+        return typeof row.cost === 'number' && typeof row.allowance_usd === 'number' &&
+          row.allowance_usd > 0 && typeof row.aa_list_cost_per_task === 'number' &&
+          row.aa_list_cost_per_task > 0;
+      }));
+
+    var rankedById = {};
+    ((rankedGo && rankedGo.models) || []).forEach(function (row) {
+      rankedById[row.model_id] = row;
+    });
+    var eligibleRanked = ((rankedGo && rankedGo.models) || []).filter(function (row) {
+      return row.intelligence >= minFloor && row.allowance_usd > 0 &&
+        typeof row.cost === 'number';
+    });
+    var goPool = rankedGo && rankedGo.models[0] ? rankedGo.models[0].subscription_key : null;
+
+    var go = runCapacity('go shared pool', {
+      horizon: 'week',
+      subscriptions: goSubs
+    }, goSettings);
+    check('go shared pool: result models and string notes', resultShapeOk(go));
+    check('go shared pool: rows emitted', !!go && go.models.length > 0);
+    check('go shared pool: all rows in the Go pool',
+      !!go && !!goPool && go.models.length > 0 && go.models.every(function (row) {
+        return row.pool === goPool;
+      }));
+    var goCapacity = go ? sharedCapacity(go.models) : null;
+    check('go shared pool: one shared positive capacity across models',
+      goCapacity !== null && goCapacity > 0);
+    check('go shared pool: exact row shape', !!go && rowShapeOk(go.models));
+    var goById = indexById(go && go.models);
+    check('go shared pool: returned rows are exactly the floor-eligible ranked Go rows',
+      !!go && go.models.length === eligibleRanked.length &&
+      eligibleRanked.every(function (row) { return !!goById[row.model_id]; }));
+    check('go shared pool: cost matches rankModels within 0.000051 for all eligible rows',
+      !!go && go.models.length > 0 && go.models.every(function (row) {
+        var ranked = rankedById[row.id];
+        return !!ranked && typeof ranked.cost === 'number' &&
+          Math.abs(row.cost - ranked.cost) <= COST_TOL;
+      }));
+    check('go shared pool: burn equals aa_list_cost_per_task / allowance_usd for all eligible rows',
+      !!go && go.models.length > 0 && go.models.every(function (row) {
+        var ranked = rankedById[row.id];
+        return !!ranked && burnEq(row.burn,
+          ranked.aa_list_cost_per_task / ranked.allowance_usd);
+      }));
+    check('go shared pool: score matches ranked intelligence for all eligible rows',
+      !!go && go.models.length > 0 && go.models.every(function (row) {
+        var ranked = rankedById[row.id];
+        return !!ranked && eq(row.score, ranked.intelligence);
+      }));
+
+    // Missing usage: scenario capacity, labelled as such; solver settings
+    // (counts/units/budget) must not change the rows.
+    check('missing usage: scenario capacity noted',
+      !!go && notesMatch(go, /scenario|pro-rata|assum|estimat/i));
+    var goNoSolver = runCapacity('go no solver', {
+      horizon: 'week',
+      subscriptions: goSubs
+    }, { floors: goSettings.floors, hours: goSettings.hours, usage: null, freeUnits: null });
+    check('missing usage: counts/units/budget do not change capacity',
+      !!goNoSolver && !!go && goNoSolver.models.length === go.models.length &&
+      goNoSolver.models.every(function (row) {
+        var other = indexById(goNoSolver.models)[row.id];
+        return !!other && eq(other.capacity, row.capacity) &&
+          eq(other.cost, row.cost) && eq(other.burn, row.burn);
+      }));
+
+    // Provider usage_state v1: exhausted 5h and weekly windows independently
+    // block the pool until their reset falls within the settings.hours deadline.
+    var goOpts = { horizon: 'week', as_of: AS_OF, subscriptions: goSubs };
+
+    var go5hBlocked = runCapacity('go 5h blocked', goOpts, settingsWith({
+      usage: goUsage(
+        { used_pct: 100, resets_at: RESET_TOO_LATE },
+        { used_pct: 0, resets_at: RESET_WEEK },
+        { used_pct: 0, resets_at: RESET_MONTH }
+      )
+    }));
+    check('go provider 5h exhausted: blocks pool until reset',
+      !!go5hBlocked && go5hBlocked.models.length === 0);
+
+    var go5hRestored = runCapacity('go 5h restored', goOpts, settingsWith({
+      usage: goUsage(
+        { used_pct: 100, resets_at: RESET_SOON },
+        { used_pct: 0, resets_at: RESET_WEEK },
+        { used_pct: 0, resets_at: RESET_MONTH }
+      )
+    }));
+    check('go provider 5h exhausted: reset by deadline restores baseline capacity',
+      !!go5hRestored && go5hRestored.models.length > 0 && goCapacity !== null &&
+      go5hRestored.models.every(function (row) { return eq(row.capacity, goCapacity); }));
+
+    var goWeekBlocked = runCapacity('go weekly blocked', goOpts, settingsWith({
+      usage: goUsage(
+        { used_pct: 0, resets_at: RESET_5H },
+        { used_pct: 100, resets_at: RESET_WEEK },
+        { used_pct: 0, resets_at: RESET_MONTH }
+      )
+    }));
+    check('go provider weekly exhausted: blocks pool until reset',
+      !!goWeekBlocked && goWeekBlocked.models.length === 0);
+
+    var goWeekRestored = runCapacity('go weekly restored', goOpts, settingsWith({
+      usage: goUsage(
+        { used_pct: 0, resets_at: RESET_5H },
+        { used_pct: 100, resets_at: RESET_SOON },
+        { used_pct: 0, resets_at: RESET_MONTH }
+      )
+    }));
+    check('go provider weekly exhausted: reset by deadline restores baseline capacity',
+      !!goWeekRestored && goWeekRestored.models.length > 0 && goCapacity !== null &&
+      goWeekRestored.models.every(function (row) { return eq(row.capacity, goCapacity); }));
+
+    // OpenAI with weekly_allowance_usd override: provider 5h and weekly
+    // windows independently block until reset.
+    var openaiSubs = [{ provider: 'openai', plan: 'pro-200', weekly_allowance_usd: 140 }];
+    var openaiOpts = { horizon: 'week', as_of: AS_OF, subscriptions: openaiSubs };
+
+    var openaiBaseline = runCapacity('openai baseline', openaiOpts, settingsWith({}));
+    check('openai override: rows emitted without usage readings',
+      !!openaiBaseline && openaiBaseline.models.length > 0);
+    check('openai override: missing usage noted as scenario',
+      !!openaiBaseline && notesMatch(openaiBaseline, /scenario|pro-rata|assum|estimat/i));
+    var openaiCapacity = openaiBaseline ? sharedCapacity(openaiBaseline.models) : null;
+    check('openai override: one shared positive capacity across models',
+      openaiCapacity !== null && openaiCapacity > 0);
+
+    var openai5hBlocked = runCapacity('openai 5h blocked', openaiOpts, settingsWith({
+      usage: openaiUsage(
+        { used_pct: 100, resets_at: RESET_5H },
+        { used_pct: 0, resets_at: RESET_WEEK }
+      )
+    }));
+    check('openai provider 5h exhausted: blocks pool until reset',
+      !!openai5hBlocked && openai5hBlocked.models.length === 0);
+
+    var openai5hRestored = runCapacity('openai 5h restored', openaiOpts, settingsWith({
+      usage: openaiUsage(
+        { used_pct: 100, resets_at: RESET_SOON },
+        { used_pct: 0, resets_at: RESET_WEEK }
+      )
+    }));
+    check('openai provider 5h exhausted: reset by deadline restores baseline capacity',
+      !!openai5hRestored && openai5hRestored.models.length > 0 && openaiCapacity !== null &&
+      openai5hRestored.models.every(function (row) { return eq(row.capacity, openaiCapacity); }));
+
+    var openaiWeekBlocked = runCapacity('openai weekly blocked', openaiOpts, settingsWith({
+      usage: openaiUsage(
+        { used_pct: 0, resets_at: RESET_5H },
+        { used_pct: 100, resets_at: RESET_WEEK }
+      )
+    }));
+    check('openai provider weekly exhausted: blocks pool until reset',
+      !!openaiWeekBlocked && openaiWeekBlocked.models.length === 0);
+
+    var openaiWeekRestored = runCapacity('openai weekly restored', openaiOpts, settingsWith({
+      usage: openaiUsage(
+        { used_pct: 0, resets_at: RESET_5H },
+        { used_pct: 100, resets_at: RESET_SOON }
+      )
+    }));
+    check('openai provider weekly exhausted: reset by deadline restores baseline capacity',
+      !!openaiWeekRestored && openaiWeekRestored.models.length > 0 && openaiCapacity !== null &&
+      openaiWeekRestored.models.every(function (row) { return eq(row.capacity, openaiCapacity); }));
+
+    finish();
+  }).catch(function (error) {
+    check('harness error: ' + error.message, false);
+    finish();
+  });
+}());
+</script>
+</body>
+</html>

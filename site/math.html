@@ -34,6 +34,7 @@
       <li><a href="#fees">Subscription fee and allowance</a></li>
       <li><a href="#effective-cost">Effective cost per task</a></li>
       <li><a href="#frontier">Dominance, frontier, and sweet spot</a></li>
+      <li><a href="#planner">Workload planning (website)</a></li>
       <li><a href="#uncertainty">The uncertainty model</a></li>
       <li><a href="#monte-carlo">Monte Carlo band and frontier probability</a></li>
       <li><a href="#reading">How to read the chart — and what it does not say</a></li>
@@ -77,11 +78,11 @@ A<sub>i,m</sub>(d) = min(A<sub>5h</sub>, A<sub>wk</sub>, A<sub>mo</sub>)</div>
     <p>The cap attaining the minimum is reported as <code>binding_cap</code> (<code>5h</code>, <code>weekly</code>, or <code>monthly</code>). For a one-week horizon and <code>L<sub>m</sub> = $100</code>: <code>A<sub>5h</sub> = $672</code>, <code>A<sub>wk</sub> = $50</code>, <code>A<sub>mo</sub> = $100</code>; the <code>weekly</code> cap binds. At exactly one month (<code>d = D</code>) the monthly cap binds; for horizons shorter than 5 hours the 5-hour cap binds.</p>
 
     <h3>OpenAI / Codex Pro: unpublished allowance</h3>
-    <p>OpenAI does not publish a dollar allowance for ChatGPT / Codex Pro plans. If no weekly override is supplied, ParetoFront uses the default <strong>assumed 1:1</strong> rule:</p>
-    <div class="formula">A<sub>i,m</sub>(d) = F<sub>i</sub>(d)        (binding_cap = "assumed_1:1")</div>
-    <p>If the request supplies a known weekly allowance <code>w</code> (USD/week), it is scaled by the horizon:</p>
+    <p>OpenAI does not publish a dollar allowance for ChatGPT / Codex paid plans. ParetoFront does not assume a 1:1 allowance; without an override the allowance is treated as unknown:</p>
+    <div class="formula">A<sub>i,m</sub>(d) = unknown (null)    (binding_cap = "unknown_allowance")</div>
+    <p>Unknown-allowance rows have <code>cost = null</code>. They are excluded from the deterministic frontier and from the uncertainty draws, band and probabilities (their <code>frontier_probability</code> is 0). If the request supplies a known weekly allowance <code>w</code> (USD/week), it is scaled by the horizon:</p>
     <div class="formula">A<sub>i,m</sub>(d) = w × d / 7    (binding_cap = "weekly_allowance_override")</div>
-    <p>In the 1:1 default, the fee and allowance cancel in the effective cost, so Codex models keep their AA list cost per task. With an override, the horizon length <code>d</code> cancels as well: <code>c<sub>m</sub> = (7 m<sub>i</sub> a<sub>m</sub>) / (D w)</code>.</p>
+    <p>With an override, the horizon length <code>d</code> cancels in effective cost: <code>c<sub>m</sub> = (7 m<sub>i</sub> a<sub>m</sub>) / (D w)</code>.</p>
 
     <h2 id="effective-cost">3. Effective cost per task</h2>
     <p>For each model, spread the prorated subscription fee across the allowance available over the horizon, then multiply by the model's AA benchmark cost per task:</p>
@@ -113,7 +114,20 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
         This is a deterministic heuristic for the “knee” of the frontier (ties go to the later, higher-intelligence model). It is not derived from the uncertainty model.</li>
     </ul>
 
-    <h2 id="uncertainty">5. The uncertainty model</h2>
+    <h2 id="planner">5. Workload planning (website)</h2>
+    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (35 / 42 / 47) and one standard AA task unit per piece. Size scales cost and consumption, not quality.</p>
+    <h3>Capacity, deadline, and unknown quotas</h3>
+    <ul>
+      <li><strong>Shared pools:</strong> models in the same subscription consume one shared allowance. Each metered unit consumes <code>AA list cost per task / horizon allowance</code> of that pool and costs the same fraction of the horizon fee. Plans may not exceed capacity available by the deadline.</li>
+      <li><strong>Deadline is not execution runtime:</strong> <code>hours</code> limits how much subscription quota is available before the deadline. Shorter deadlines shrink fast-reset windows: provider window readings/resets are preferred (stale resets ignored), resets before the deadline are counted, and when resets are unknown a pro-rata refresh scenario is assumed over the deadline. Fee amortization still follows the selected <code>horizon</code>, not <code>hours</code>. The planner does not constrain how long a task may execute.</li>
+      <li><strong>Unknown and free quotas:</strong> allowances are never inferred from the subscription fee. An unpublished/free pool is excluded and flagged as unknown unless the user supplies an explicit assumed number of AA units for the deadline (<code>freeUnits</code>); provider usage percentages alone give no dollar quota. OpenAI paid rows without <code>weekly_allowance_usd</code> are <code>unknown_allowance</code>, not a 1:1 assumption.</li>
+    </ul>
+    <h3>Budget and objective</h3>
+    <p>The budget caps <strong>amortized</strong> cost, not extra cash. The model chart can instead compare all providers at AA list prices, including OpenAI when the subscription allowance is unknown. Changing the chart never changes the budget calculation.</p>
+    <p>Allocation respects each difficulty's threshold, shared capacity and the budget. It prioritizes <strong>coverage</strong> (assigned tasks), then the sum of AA scores counted once per assigned task, then hard-task coverage. This is a proxy, not a success probability. The bounded beam search and greedy constructions in <code>PFAllocate</code> yield an <strong>approximate</strong> frontier.</p>
+    <p><strong>Privacy:</strong> pasted <code>usage_state</code> v1 JSON is parsed and kept in browser memory only. It is never written to the URL or sent over the network; leaving it blank plans from a fresh allowance.</p>
+
+    <h2 id="uncertainty">6. The uncertainty model</h2>
     <p>Artificial Analysis publishes point estimates for the Intelligence Index and cost per task; the free Data API does not include confidence intervals for them. ParetoFront does not invent a confidence interval and call it AA's. Instead it exposes a transparent, editable <strong>parametric sensitivity model</strong> around the point estimates and shows how the frontier responds. The defaults are deliberately simple and can be changed in the chart panel or per API/MCP request.</p>
 
     <table class="data-table">
@@ -121,7 +135,7 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
       <tbody>
         <tr><td><code>sigma_intelligence</code></td><td>1.5</td><td>Standard deviation of model intelligence, in AA Index points.</td><td>≥ 0</td></tr>
         <tr><td><code>sigma_log_cost</code></td><td>0.30</td><td>Log-normal sigma on effective cost per task (roughly ±35% at 1σ).</td><td>≥ 0</td></tr>
-        <tr><td><code>sigma_log_assumed_allowance</code></td><td>0.50</td><td>Extra log-normal sigma applied only to models whose <code>binding_cap</code> is <code>assumed_1:1</code> (Codex's unpublished allowance).</td><td>≥ 0</td></tr>
+        <tr><td><code>sigma_log_assumed_allowance</code></td><td>0.50</td><td>Legacy compatibility parameter: accepted but inactive (core produces no <code>assumed_1:1</code> rows; unpublished OpenAI allowances are unknown unless overridden).</td><td>≥ 0</td></tr>
         <tr><td><code>draws</code></td><td>2000</td><td>Number of Monte Carlo draws.</td><td>integer 200…5000</td></tr>
         <tr><td><code>band</code></td><td>0.90</td><td>Central quantile width of the shaded band (90% = 5th–95th percentile).</td><td>0 &lt; band &lt; 1</td></tr>
         <tr><td><code>seed</code></td><td>20261217</td><td>PRNG seed, so the same request always returns the same band.</td><td>integer 0…2<sup>32</sup>−1</td></tr>
@@ -134,10 +148,10 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
 
 ln C<sub>m</sub><sup>(s)</sup> = ln max(c<sub>m</sub>, 10<sup>−12</sup>) + σ<sub>eff,m</sub> Z′<sub>m,s</sub>
 
-σ<sub>eff,m</sub> = sqrt( σ<sub>lnC</sub><sup>2</sup> + 1[ binding_cap<sub>m</sub> = assumed_1:1 ] × σ<sub>lnA</sub><sup>2</sup> )
+σ<sub>eff,m</sub> = sqrt( σ<sub>lnC</sub><sup>2</sup> + 1[ binding_cap<sub>m</sub> = assumed_1:1 ] × σ<sub>lnA</sub><sup>2</sup> ) = σ<sub>lnC</sub>
 
 Z<sub>m,s</sub>, Z′<sub>m,s</sub> ~ iid Normal(0, 1)</div>
-    <p>Equivalently, sampled effective cost is log-normal: <code>C<sub>m</sub><sup>(s)</sup> = max(c<sub>m</sub>, 10<sup>−12</sup>) · exp(σ<sub>eff,m</sub> Z′<sub>m,s</sub>)</code>. Intelligence is modeled as normal in index points; cost is modeled multiplicatively on the log scale so it stays positive and errors are proportional. For Go models, allowance is published, so only <code>sigma_log_cost</code> applies. For Codex assumed-1:1 models, the unpublished weekly allowance adds <code>sigma_log_assumed_allowance</code> in quadrature. An explicit weekly allowance override is taken as known and gets only <code>sigma_log_cost</code>.</p>
+    <p>Equivalently, sampled effective cost is log-normal: <code>C<sub>m</sub><sup>(s)</sup> = max(c<sub>m</sub>, 10<sup>−12</sup>) · exp(σ<sub>eff,m</sub> Z′<sub>m,s</sub>)</code>. Intelligence is modeled as normal in index points; cost is modeled multiplicatively on the log scale so it stays positive and errors are proportional. No core rows have <code>binding_cap = assumed_1:1</code>, so the legacy <code>sigma_log_assumed_allowance</code> term is inactive and <code>σ<sub>eff,m</sub> = sigma_log_cost</code> for every priced model. For Go models, allowance is published. For OpenAI rows without <code>weekly_allowance_usd</code>, effective cost is <code>null</code> and the row is excluded from sampling, probabilities and the band; an explicit weekly allowance override is taken as known and gets only <code>sigma_log_cost</code>.</p>
 
     <h3>Seeded normals</h3>
     <p>The engine uses a 32-bit Mulberry32 PRNG and the Box–Muller transform to turn pairs of uniforms into independent standard normals:</p>
@@ -146,7 +160,7 @@ r = sqrt(−2 ln u<sub>1</sub>),  θ = 2π u<sub>2</sub>
 Z = r cos θ,  Z′ = r sin θ</div>
     <p>No sampling is done at page load beyond <code>rankModels</code> (the static snapshot itself is deterministic).</p>
 
-    <h2 id="monte-carlo">6. Monte Carlo band and frontier probability</h2>
+    <h2 id="monte-carlo">7. Monte Carlo band and frontier probability</h2>
     <p>For each draw <code>s = 1 … D</code>:</p>
     <ol>
       <li><strong>Refit the frontier.</strong> Sort the sampled models <code>(C<sub>m</sub><sup>(s)</sup>, I<sub>m</sub><sup>(s)</sup>)</code> by ascending sampled cost, then descending sampled intelligence. Sweep the sorted list keeping a running maximum of sampled intelligence; a model is nondominated in draw <code>s</code> if its sampled intelligence strictly exceeds the running maximum (tolerance <code>10<sup>−12</sup></code>).</li>
@@ -173,19 +187,19 @@ x<sub>max</sub> = max<sub>m</sub> [ max(c<sub>m</sub>, 10<sup>−12</sup>) · ex
     <h3>Cost</h3>
     <p>One request costs <code>O(D · N log N + G · D log D)</code> time for <code>N</code> models, <code>D</code> draws, and <code>G = 121</code> grid points — small enough to run interactively in the browser. Doubling the draws tightens Monte Carlo noise roughly as <code>1/√D</code>; the default 2,000 draws keeps the band smooth at interactive speed. Setting all sigmas to zero collapses every draw onto the deterministic points, making frontier probabilities 0 or 1 and the band a deterministic affordable-intelligence staircase.</p>
 
-    <h2 id="reading">7. How to read the chart — and what it does not say</h2>
+    <h2 id="reading">8. How to read the chart — and what it does not say</h2>
     <ul>
       <li><strong>It is modeled sensitivity, not an AA confidence interval.</strong> AA's published Intelligence Index and cost/task are point estimates; the band comes from the editable priors above.</li>
       <li><strong>The band is pointwise, not simultaneous.</strong> At each budget <code>x</code>, 90% of draws fall between low and high; it is not a 90% probability that the entire frontier lies inside the region. Interpretation of gaps between models matters: overlapping bands at a budget mean the data under this model cannot cleanly separate them there.</li>
       <li><strong>Errors are independent across models.</strong> No correlation is modeled, so the frontier difference between models is treated as more informative than it may be in reality (benchmarks share tasks and runs; provider pricing moves together).</li>
       <li><strong>Cost uncertainty is multiplicative and benchmark-based.</strong> <code>a<sub>m</sub></code> is Artificial Analysis's average task cost estimate, not your invoice. <code>sigma_log_cost</code> is a broad relative uncertainty knob, not a measured standard error.</li>
-      <li><strong>Codex-specific extra uncertainty</strong> (<code>sigma_log_assumed_allowance</code>) exists because Pro allowances are unpublished; the 1:1 default is an assumption, not an OpenAI number.</li>
+      <li><strong>Unpublished OpenAI allowances are unknown, not 1:1.</strong> Without <code>weekly_allowance_usd</code> Codex/OpenAI rows have null effective cost and are excluded from the frontier and uncertainty band; the legacy <code>sigma_log_assumed_allowance</code> parameter is accepted but inactive.</li>
       <li><strong>Point picks ignore uncertainty.</strong> Cheapest, sweet-spot, and top-quality picks are computed from point estimates <code>(c<sub>m</sub>, I<sub>m</sub>)</code>. Changing sigmas changes the band and <code>P(frontier)</code>, not the deterministic frontier or picks.</li>
       <li><strong>Allowances are modeled as horizon budgets.</strong> The Go cap formulas are a horizon-scaled prorating model; actual reset times, per-window pacing, shared usage across models, regional limits, and plan-specific enforcement are provider-side. Free-model daily request caps and model availability restrictions are not modeled.</li>
       <li><strong>Snapshot timing matters.</strong> Both point estimates and the uncertainty model are fixed to the fetched snapshot; prices and model lineups change.</li>
     </ul>
 
-    <h2 id="api">8. API / MCP parameters and references</h2>
+    <h2 id="api">9. API / MCP parameters and references</h2>
     <p><code>ParetoCore.rankModels</code>, <code>POST /api/v1/rank</code>, and the MCP tool <code>rank_models</code> accept an optional <code>uncertainty</code> object alongside <code>subscriptions</code> and <code>horizon</code>:</p>
     <div class="formula">{
   "horizon": "week",
@@ -198,8 +212,8 @@ x<sub>max</sub> = max<sub>m</sub> [ max(c<sub>m</sub>, 10<sup>−12</sup>) · ex
     "seed": 20261217
   }
 }</div>
-    <p>The response includes a top-level <code>uncertainty</code> object with <code>method</code>, <code>assumptions</code>, <code>probabilities</code> keyed by <code>model_id</code>, and <code>band</code> (<code>cost</code>, <code>low</code>, <code>median</code>, <code>high</code> arrays), and each row in <code>models</code> / <code>frontier</code> carries <code>frontier_probability</code>. <code>GET /api/v1/catalog</code> returns the default <code>uncertainty</code> settings. <code>planUsage</code> / <code>plan_usage</code> remains deterministic on remaining allowance.</p>
-    <p>Source of truth in this repository: <code>site/core.js</code> (<code>normalizeUncertainty</code>, <code>makeRng</code>, <code>analyzeUncertainty</code>, <code>rankModels</code>, <code>goAllowance</code>, <code>buildRawRows</code>), snapshot builder <code>scripts/build_snapshot.py</code>, and the browser chart in <code>site/app.js</code>. Model intelligence and list-price cost/task come from <a href="https://artificialanalysis.ai/" rel="noopener">Artificial Analysis</a> via its Data API.</p>
+    <p>The rank response includes an <code>uncertainty</code> object with <code>method</code>, <code>assumptions</code>, <code>probabilities</code> keyed by <code>model_id</code>, and <code>band</code> (<code>cost</code>, <code>low</code>, <code>median</code>, <code>high</code> arrays). Each model carries <code>frontier_probability</code>. <code>GET /api/v1/catalog</code> returns the default settings. Usage planning and workload allocation are deterministic. Shared scenario links omit private quota readings.</p>
+    <p>Source of truth in this repository: <code>site/core.js</code> (<code>normalizeUncertainty</code>, <code>makeRng</code>, <code>analyzeUncertainty</code>, <code>rankModels</code>, <code>goAllowance</code>, <code>buildRawRows</code>), planner engines <code>site/capacity.js</code> (<code>PFCapacity</code>), <code>site/allocator.js</code> (<code>PFAllocate</code>) and <code>site/planner.js</code> (<code>PFPlanner</code>), snapshot builder <code>scripts/build_snapshot.py</code>, and the browser chart in <code>site/app.js</code>. Model intelligence and list-price cost/task come from <a href="https://artificialanalysis.ai/" rel="noopener">Artificial Analysis</a> via its Data API.</p>
   </article>
 </main>
 

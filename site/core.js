@@ -247,7 +247,7 @@
             // The subscription fee is not a dollar quota: never infer a balance from it.
             allowanceUsd = null;
             bindingCap = 'unknown_allowance';
-            allowanceSource = 'unpublished: OpenAI does not publish a dollar allowance; supply weekly_allowance_usd or fresh provider percentage windows';
+            allowanceSource = 'OpenAI publishes usage percentages, not a dollar allowance.';
             extra.unknown_allowance = true;
           }
         } else {
@@ -1352,7 +1352,25 @@
     };
   }
 
+  function listPriceView(result) {
+    var models = result.models.map(function (row) {
+      return Object.assign({}, row, {
+        effectiveCost: row.cost, cost: row.aa_list_cost_per_task, frontier_probability: null
+      });
+    });
+    function price(row) { return row.cost; }
+    var frontier = paretoMark(models, price);
+    return {
+      listPrice: true, models: models, frontier: frontier,
+      summary: {
+        cheapest: frontier[0], sweet_spot: chooseSweetSpot(frontier, price),
+        quality_pick: frontier[frontier.length - 1]
+      }
+    };
+  }
+
   root.ParetoCore = {
+    listPriceView: listPriceView,
     WEEKS_PER_MONTH: WEEKS_PER_MONTH,
     DAYS_PER_MONTH: DAYS_PER_MONTH,
     HORIZON_PRESETS: HORIZON_PRESETS,
