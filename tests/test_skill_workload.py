@@ -61,8 +61,8 @@ def test_workload_payload_is_exact_validated_aggregate_with_defaults():
     }
     assert payload["counts"] == [10, 0, 2]
     assert payload["units"] == [1, 1, 1]
-    assert payload["floors"] == [35, 42, 47]
-    assert payload["budget"] == 0.65
+    assert payload["floors"] == [32, 38, 43]
+    assert payload["budget"] == 1.00
     assert payload["hours"] == 8.0
     assert payload["subscriptions"] == GO
     assert payload["horizon"] == "week"
@@ -195,8 +195,8 @@ def test_workload_cli_prints_only_response_json_and_posts_aggregate(monkeypatch,
         "counts", "units", "floors", "budget", "hours",
         "subscriptions", "horizon", "usage_state",
     }
-    assert payload["floors"] == [35, 42, 47]
-    assert payload["budget"] == 0.65
+    assert payload["floors"] == [32, 38, 43]
+    assert payload["budget"] == 1.00
     assert payload["hours"] == 8.0
     assert "description" not in json.dumps(payload)
     printed = json.loads(capsys.readouterr().out)
@@ -283,16 +283,16 @@ def test_post_allocate_uses_allocate_url_and_prints_parsed_json(monkeypatch):
 @pytest.mark.parametrize(
     "label, tier, floor",
     [
-        ("code-edit", "routine", 35),
-        ("format-json", "routine", 35),
-        ("review", "judgment", 42),
-        ("add-tests", "judgment", 42),
-        ("planning", "reasoning", 47),
-        ("debug-race", "reasoning", 47),
-        ("routine", "routine", 35),
-        ("judgment", "judgment", 42),
-        ("reasoning", "reasoning", 47),
-        ("mystery-label", "judgment", 42),
+        ("code-edit", "routine", 32),
+        ("format-json", "routine", 32),
+        ("review", "judgment", 38),
+        ("add-tests", "judgment", 38),
+        ("planning", "reasoning", 43),
+        ("debug-race", "reasoning", 43),
+        ("routine", "routine", 32),
+        ("judgment", "judgment", 38),
+        ("reasoning", "reasoning", 43),
+        ("mystery-label", "judgment", 38),
     ],
 )
 def test_route_label_inference_maps_local_rubric(label, tier, floor):
@@ -337,7 +337,7 @@ def test_route_infers_floor_and_units_from_generic_label(monkeypatch, capsys):
     monkeypatch.setattr(route, "post_route", fake_post_route)
     assert route.main(["--route", "--task", "planning", "--subscriptions", json.dumps(GO)]) == 0
     payload = captured["payload"]
-    assert payload["quality_floor"] == 47
+    assert payload["quality_floor"] == 43
     assert payload["task_units"] == 1.0
     capsys.readouterr()
 
@@ -360,15 +360,15 @@ def test_skill_documents_inference_workload_privacy_and_quota_presentation():
         "routine",
         "judgment",
         "reasoning",
-        "35",
-        "42",
-        "47",
+        "32",
+        "38",
+        "43",
         "Never ask the user to classify",
         "AA floors",
         "--workload",
         '{"counts":[10,0,2],"units":[1,1,1]}',
         "--budget",
-        "0.65",
+        "1.00",
         "--hours",
         "8",
         "/api/v1/allocate",

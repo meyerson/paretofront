@@ -141,10 +141,13 @@ advanced settings. The browser and Worker share `site/capacity.js` and
 
 - **Workload defaults:** 10 easy + 2 hard tasks (0–20 per difficulty; medium
   defaults to 0). Each difficulty has an editable AA Index quality floor
-  (defaults 35 / 42 / 47) and editable **AA units** per task (default 1.0 =
-   one standard Artificial Analysis task). Units scale cost and quota use.
-   For metered plans, each unit consumes `AA list cost / horizon allowance`
-   of the pool and costs that fraction of the horizon fee.
+  (defaults 32 / 38 / 43, recalibrated for AA 5.1 vs prior 35 / 42 / 47 —
+  both Kimi K3.1 Pro and MiniMax M4 scored 47 before and 43 under 5.1) and
+  editable **AA units** per task (default 1.0 = one standard Artificial
+  Analysis task). Units scale cost and quota use. The amortized budget
+  defaults to $1.00 (prior default $0.65). For metered plans, each unit
+  consumes `AA list cost / horizon allowance` of the pool and costs that
+  fraction of the horizon fee.
 - **Amortized budget, not cash:** the budget caps a plan's amortized cost —
   the horizon subscription fee spread over planned tasks and allowance. The
   subscriptions are prepaid, marginal tasks inside an allowance cost $0 cash,
@@ -217,8 +220,12 @@ derivation and limitations.
 
 Output `site/snapshot.json` records `sources`, `assumptions`, `defaults`,
 `catalog`, `fetched_at` (UTC, `Z` suffix), and `skipped` models with reasons.
-The committed snapshot (fetched 2026-12-17) has 34 models: 24 OpenCode Go +
-10 OpenAI. Runtime requests never call external sites; the GitHub Actions
+The committed snapshot tracks AA Intelligence Index 5.1 and carries measured
+models across all three providers (OpenCode Go, OpenAI, and OpenCode
+Zen/free); exact model counts move as AA and provider catalogues change on
+each refresh, so they are not pinned here — tests require all three providers
+present, unique `model_id`s, a substantial total (>= 20), and positive
+measured intelligence/cost. Runtime requests never call external sites; the GitHub Actions
 workflow refreshes the committed snapshot every 4 hours from the official
 AA Data API (normally 2 requests per refresh, well under the Free tier’s
 100 requests/24h limit). Models without AA data, non-chat Go models, and
@@ -277,7 +284,7 @@ The Worker also serves the static site.
 ```sh
 curl -s https://paretofront.net/api/v1/allocate \
   -H 'content-type: application/json' \
-  -d '{"counts":[10,0,2],"budget":0.65,"hours":8,"subscriptions":[{"provider":"opencode-go","plan":"go"}]}'
+  -d '{"counts":[10,0,2],"budget":1.00,"hours":8,"subscriptions":[{"provider":"opencode-go","plan":"go"}]}'
 ```
 
 `counts` is ordered easy, medium, hard. The response contains `settings`,

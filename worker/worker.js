@@ -149,8 +149,8 @@ const ALLOCATE_FIELDS = new Set([
 const ALLOCATE_DEFAULTS = {
   counts: [10, 0, 2],
   units: [1, 1, 1],
-  floors: [35, 42, 47],
-  budget: 0.65,
+  floors: [32, 38, 43],
+  budget: 1,
   hours: 8,
   freeUnits: null,
 };
@@ -414,12 +414,12 @@ const MCP_TOOLS = [
           items: { type: "number", minimum: 0 },
           minItems: 3,
           maxItems: 3,
-          description: "Minimum AA Intelligence Index per difficulty (default [35,42,47])",
+          description: "Minimum AA Intelligence Index per difficulty (default [32,38,43])",
         },
         budget: {
           type: "number",
           minimum: 0,
-          description: "Amortized USD budget cap (default 0.65)",
+          description: "Amortized USD budget cap (default 1)",
         },
         hours: {
           type: "number",

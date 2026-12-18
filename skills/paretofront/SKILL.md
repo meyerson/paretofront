@@ -8,9 +8,9 @@ description: Route a task to a model given a quality floor and remaining subscri
 ParetoFront (https://paretofront.net) ranks models by quality versus
 remaining subscription allowance. Prefer its `route_task` MCP tool, or the
 bundled `scripts/route.py` helper (HTTP `POST https://paretofront.net/api/v1/route`).
-For multi-chunk jobs use the helper's `--workload` mode (HTTP
-`POST https://paretofront.net/api/v1/allocate`). Other MCP tools:
-`rank_models`, `plan_usage`, `subscription_catalog`.
+For multi-chunk jobs use the `allocate_workload` MCP tool, or the helper's
+`--workload` mode (HTTP `POST https://paretofront.net/api/v1/allocate`).
+Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
 
 ## Workflow
 
@@ -20,16 +20,17 @@ For multi-chunk jobs use the helper's `--workload` mode (HTTP
 
    | Difficulty | Default AA floor | Use for |
    | --- | --- | --- |
-   | `routine` | 35 | mechanical, low-ambiguity steps (rename, format, extract, small edits) |
-   | `judgment` | 42 | some judgment or tradeoffs (review, tests, feature work, bug fixes, small design choices) |
-   | `reasoning` | 47 | open-ended reasoning (planning, architecture, diagnosis, races, security, complex debugging) |
+   | `routine` | 32 | mechanical, low-ambiguity steps (rename, format, extract, small edits) |
+   | `judgment` | 38 | some judgment or tradeoffs (review, tests, feature work, bug fixes, small design choices) |
+   | `reasoning` | 43 | open-ended reasoning (planning, architecture, diagnosis, races, security, complex debugging) |
 
    AA units measure task size: `1.0` is one standard Artificial Analysis
    task; larger or multi-step chunks take proportionally more units, tiny
    chunks less. Estimate a representative AA-unit value for each difficulty
    tier (`units[easy/medium/hard]`) and count chunks per tier (`counts`).
 
-   **Never ask the user to classify chunks or provide AA floors.** Make those
+   Defaults are recalibrated for AA 5.1. **Never ask the user to classify chunks
+   or provide AA floors.** Make those
    calls yourself and state your assumptions briefly. Honor explicit user
    overrides for counts, units, floors, budget, hours, horizon, subscriptions
    or a named model instead of overriding them.
@@ -73,13 +74,13 @@ For multi-chunk jobs use the helper's `--workload` mode (HTTP
    ```sh
    python3 scripts/route.py --workload \
      '{"counts":[10,0,2],"units":[1,1,1]}' \
-     --budget 0.65 --hours 8 --horizon week \
+     --budget 1.00 --hours 8 --horizon week \
      --subscriptions '[{"provider":"opencode-go","plan":"go"}]'
    ```
 
    The object accepts only `counts` and `units` (three difficulty tiers:
    routine, judgment, reasoning) plus an optional `floors` array; omitted
-   floors default to `[35, 42, 47]`. `--budget` defaults to `0.65` (amortized
+   floors default to `[32, 38, 43]`. `--budget` defaults to `1.00` (amortized
    USD cap, not new cash), `--hours` defaults to `8` (deadline from now) and
    `--horizon` defaults to `week`. The helper validates every field and the
    subscription list, rejects unknown keys, runs the current local collector,
@@ -105,7 +106,7 @@ For multi-chunk jobs use the helper's `--workload` mode (HTTP
 
    `--task` is a short generic label only (e.g. `code-edit`, `review`,
    `planning`), never prompt text. Labels are mapped locally to the rubric
-   floors (routine 35, judgment 42, reasoning 47) and a standard AA-unit
+   floors (routine 32, judgment 38, reasoning 43) and a standard AA-unit
    estimate. `--quality-floor` and `--task-units` explicitly override the
    inferred values. The helper then POSTs to `/api/v1/route`.
 

@@ -115,7 +115,7 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
     </ul>
 
     <h2 id="planner">5. Workload planning (website)</h2>
-    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (35 / 42 / 47) and one standard AA task unit per piece. Size scales cost and consumption, not quality.</p>
+    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one standard AA task unit per piece. Size scales cost and consumption, not quality.</p>
     <h3>Capacity, deadline, and unknown quotas</h3>
     <ul>
       <li><strong>Shared pools:</strong> models in the same subscription consume one shared allowance. Each metered unit consumes <code>AA list cost per task / horizon allowance</code> of that pool and costs the same fraction of the horizon fee. Plans may not exceed capacity available by the deadline.</li>

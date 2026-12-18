@@ -36,9 +36,9 @@
   function defaultSettings() {
     return {
       counts: [10, 0, 2],
-      floors: [35, 42, 47],
+      floors: [32, 38, 43],
       units: [1, 1, 1],
-      budget: 0.65,
+      budget: 1,
       hours: 8,
       usage: null,
       freeUnits: null
@@ -1103,17 +1103,26 @@
 
     // Unassigned explanation
     var unassignedParts = [];
+    var missingQuality = [];
     if (assigned.known && planRows(selected).length) {
       DIFFICULTIES.forEach(function (difficulty, i) {
         var missing = settings.counts[i] - assigned.perDifficulty[i];
-        if (missing > EPS) unassignedParts.push(DIFFICULTIES[i].label.toLowerCase() + ' ' + fmtCount(missing));
+        if (missing > EPS) {
+          var tier = DIFFICULTIES[i].label.toLowerCase();
+          unassignedParts.push(tier + ' ' + fmtCount(missing));
+          if (cached.models.length && !cached.models.some(function (model) {
+            return model.score >= settings.floors[i];
+          })) missingQuality.push(tier);
+        }
       });
     } else if (unassignedTotal > EPS) {
       unassignedParts.push(fmtCount(unassignedTotal) + ' task(s)');
     }
     if (unassignedParts.length) {
       refs.unassignedNote.textContent = 'Unassigned: ' + unassignedParts.join(' · ') +
-        '. Try increasing the budget, extending the deadline or adjusting available quota.';
+        (missingQuality.length
+          ? '. No eligible model meets the ' + missingQuality.join(' or ') + ' threshold. Check subscriptions and quality settings.'
+          : '. Try increasing the budget, extending the deadline or adjusting available quota.');
     } else if (selected && requestedTotal > 0) {
       refs.unassignedNote.textContent = 'Every requested task is assigned within its quality floor.';
     } else {

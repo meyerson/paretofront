@@ -396,9 +396,13 @@ def test_committed_snapshot_exists_and_has_expected_shape():
     assert parsed_at.tzinfo is not None
 
     models = snapshot["models"]
-    # The snapshot fetched 2026-12-17 has 34 models; tolerate refresh drift
-    # but require a substantial catalogue from both providers.
-    assert len(models) >= 30
+    # AA 5.1 measured catalogue (22 models at refresh) is smaller than earlier
+    # snapshots. Pin shape/coverage, not exact counts: CI validates
+    # schema_version + non-empty models; here require all three providers
+    # present, unique ids, a substantial total, and positive measured values.
+    assert len(models) >= 20
+    model_ids = [model["model_id"] for model in models]
+    assert len(set(model_ids)) == len(model_ids)
     counts = {}
     for model in models:
         counts[model["provider"]] = counts.get(model["provider"], 0) + 1
@@ -406,8 +410,8 @@ def test_committed_snapshot_exists_and_has_expected_shape():
         assert isinstance(model["aa_cost_per_task"], (int, float))
         assert model["aa_cost_per_task"] > 0
         assert model["model_id"].startswith(model["provider"] + "/")
-    assert counts.get("opencode-go", 0) >= 20
-    assert counts.get("openai", 0) >= 5
+    assert {"opencode-go", "openai", "opencode"} <= set(counts)
+    assert all(count > 0 for count in counts.values())
     assert sum(counts.values()) == len(models)
 
     plan_ids = {
