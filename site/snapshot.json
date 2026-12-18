@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-18T13:43:32Z",
+  "fetched_at": "2026-12-18T14:33:06Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -15,10 +15,10 @@
     "days_per_month": 30.333333333333332,
     "horizon_fee_formula": "monthly_usd * horizon_days / (7 * 52 / 12)",
     "effective_cost_formula": "subscription_horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd",
-    "codex_pro_weekly_allowance": "OpenAI ChatGPT paid plans (Go/Plus/Pro): weekly dollar allowance unpublished; default 1:1 weekly fee; user may override weekly_allowance_usd",
-    "free_plans": "OpenAI/ChatGPT Free and OpenCode Free (Zen): $0 subscription fee, $0 effective cost per task, no dollar allowance; unpublished daily/free usage limits not modeled",
+    "codex_pro_weekly_allowance": "OpenAI ChatGPT paid plans (Go/Plus/Pro): weekly dollar allowance unpublished; unknown unless weekly_allowance_usd override is supplied (no default 1:1)",
+    "free_plans": "OpenAI/ChatGPT Free and OpenCode Free (Zen): $0 subscription fee, $0 effective cost per task, no published dollar allowance; unpublished daily/free usage limits not modeled. The website workload planner excludes or flags unknown/free quotas unless explicit assumed AA units are supplied",
     "aa_metric": "Artificial Analysis Intelligence Index and cost per task from the official Data API; attribution required; benchmark estimate, not an actual bill",
-    "aa_intelligence_index_version": 5.0
+    "aa_intelligence_index_version": 5.1
   },
   "defaults": {
     "subscriptions": [
@@ -133,9 +133,9 @@
         ],
         "allowance": {
           "type": "unpublished",
-          "source": "assumed_1:1",
+          "source": "unknown_allowance",
           "weekly_allowance_usd": null,
-          "note": "OpenAI publishes ChatGPT Free/Go/Plus and Pro pricing, but not weekly dollar allowances. Paid plans value weekly fee 1:1 with list-price usage by default; pass weekly_allowance_usd to model a known allowance. Free is a $0 limited trial modeled for GPT-6 Luna only."
+          "note": "OpenAI publishes ChatGPT Free/Go/Plus and Pro pricing, but not weekly dollar allowances. Paid plans have unknown allowance unless weekly_allowance_usd is supplied (never inferred 1:1 from the fee). Free is a $0 limited trial modeled for GPT-6 Luna only."
         }
       }
     ]
@@ -143,61 +143,13 @@
   "models": [
     {
       "provider": "openai",
-      "model_id": "openai/gpt-5-6-luna",
-      "source_id": "gpt-5-6-luna",
-      "name": "GPT-5.6 Luna",
-      "aa_slug": "gpt-5-6-luna",
-      "aa_name": "GPT-5.6 Luna (Max)",
-      "intelligence": 24.0,
-      "aa_cost_per_task": 0.34,
-      "aa_id": "426d24c8-49ae-482a-b4a8-20f1c53f21c1",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-07-09",
-      "aa_input_price_per_m": 0.2,
-      "aa_output_price_per_m": 1.2,
-      "aa_cache_hit_price": 0.02
-    },
-    {
-      "provider": "openai",
-      "model_id": "openai/gpt-5-6-terra",
-      "source_id": "gpt-5-6-terra",
-      "name": "GPT-5.6 Terra",
-      "aa_slug": "gpt-5-6-terra",
-      "aa_name": "GPT-5.6 Terra (Max)",
-      "intelligence": 32.0,
-      "aa_cost_per_task": 3.87,
-      "aa_id": "bcf8db0a-3bb6-4d82-9516-0f57370c85a6",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-07-09",
-      "aa_input_price_per_m": 2,
-      "aa_output_price_per_m": 12,
-      "aa_cache_hit_price": 0.2
-    },
-    {
-      "provider": "openai",
-      "model_id": "openai/gpt-6-astra",
-      "source_id": "gpt-6-astra",
-      "name": "GPT-6 Astra",
-      "aa_slug": "gpt-6-astra",
-      "aa_name": "GPT-6 Astra (Max)",
-      "intelligence": 57.0,
-      "aa_cost_per_task": 7.09,
-      "aa_id": "2f339a97-9a0d-499a-9cb5-e0db665bfa25",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-09-03",
-      "aa_input_price_per_m": 10,
-      "aa_output_price_per_m": 50,
-      "aa_cache_hit_price": 1
-    },
-    {
-      "provider": "openai",
       "model_id": "openai/gpt-6-luna",
       "source_id": "gpt-6-luna",
       "name": "GPT-6 Luna",
       "aa_slug": "gpt-6-luna",
       "aa_name": "GPT-6 Luna (Max)",
-      "intelligence": 28.0,
-      "aa_cost_per_task": 0.2,
+      "intelligence": 24.0,
+      "aa_cost_per_task": 0.27,
       "aa_id": "6fb13851-40ce-4bda-ad3f-6b38e0c5daa7",
       "aa_creator": "OpenAI",
       "aa_release_date": "2026-09-22",
@@ -207,45 +159,13 @@
     },
     {
       "provider": "openai",
-      "model_id": "openai/gpt-6-sol",
-      "source_id": "gpt-6-sol",
-      "name": "GPT-6 Sol",
-      "aa_slug": "gpt-6-sol",
-      "aa_name": "GPT-6 Sol (Max)",
-      "intelligence": 44.0,
-      "aa_cost_per_task": 3.28,
-      "aa_id": "c50ea08c-88c0-4eb7-85b8-27f2bbf6d527",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-09-22",
-      "aa_input_price_per_m": 2,
-      "aa_output_price_per_m": 10,
-      "aa_cache_hit_price": 0.2
-    },
-    {
-      "provider": "openai",
-      "model_id": "openai/gpt-6-1-sol",
-      "source_id": "gpt-6-1-sol",
-      "name": "GPT-6.1 Sol",
-      "aa_slug": "gpt-6-1-sol",
-      "aa_name": "GPT-6.1 Sol (Max)",
-      "intelligence": 55.0,
-      "aa_cost_per_task": 1.46,
-      "aa_id": "b25ac058-1e33-4c31-bbc9-a20c3ad0717a",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-09-29",
-      "aa_input_price_per_m": 2,
-      "aa_output_price_per_m": 10,
-      "aa_cache_hit_price": 0.1
-    },
-    {
-      "provider": "openai",
       "model_id": "openai/gpt-6-1-terra",
       "source_id": "gpt-6-1-terra",
       "name": "GPT-6.1 Terra",
       "aa_slug": "gpt-6-1-terra",
       "aa_name": "GPT-6.1 Terra (Max)",
-      "intelligence": 51.0,
-      "aa_cost_per_task": 0.96,
+      "intelligence": 47.0,
+      "aa_cost_per_task": 1.08,
       "aa_id": "b0c462cf-f2d0-4126-9434-28db9502219f",
       "aa_creator": "OpenAI",
       "aa_release_date": "2026-10-26",
@@ -255,29 +175,13 @@
     },
     {
       "provider": "openai",
-      "model_id": "openai/gpt-6-2-astra",
-      "source_id": "gpt-6-2-astra",
-      "name": "GPT-6.2 Astra",
-      "aa_slug": "gpt-6-2-astra",
-      "aa_name": "GPT-6.2 Astra (Max)",
-      "intelligence": 62.0,
-      "aa_cost_per_task": 4.0,
-      "aa_id": "75c1b0b8-9db3-4c7e-95be-d74e59defee4",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-11-17",
-      "aa_input_price_per_m": 8,
-      "aa_output_price_per_m": 40,
-      "aa_cache_hit_price": 0.4
-    },
-    {
-      "provider": "openai",
       "model_id": "openai/gpt-6-2-sol",
       "source_id": "gpt-6-2-sol",
       "name": "GPT-6.2 Sol",
       "aa_slug": "gpt-6-2-sol",
       "aa_name": "GPT-6.2 Sol (Max)",
-      "intelligence": 57.0,
-      "aa_cost_per_task": 1.01,
+      "intelligence": 54.0,
+      "aa_cost_per_task": 1.14,
       "aa_id": "a1a84b18-e8c9-48fb-8e04-6003bd9f6ff4",
       "aa_creator": "OpenAI",
       "aa_release_date": "2026-11-17",
@@ -292,8 +196,8 @@
       "name": "GPT-6.3 Astra",
       "aa_slug": "gpt-6-3-astra",
       "aa_name": "GPT-6.3 Astra (Max)",
-      "intelligence": 64.0,
-      "aa_cost_per_task": 6.13,
+      "intelligence": 61.0,
+      "aa_cost_per_task": 8.06,
       "aa_id": "1bb40beb-8574-4b7a-94ed-501ebca201d2",
       "aa_creator": "OpenAI",
       "aa_release_date": "2026-12-11",
@@ -308,8 +212,8 @@
       "name": "DeepSeek V4.1 Flash 1214 Free",
       "aa_slug": "deepseek-v4-1-flash",
       "aa_name": "DeepSeek V4.1 Flash 1214 (Max)",
-      "intelligence": 41.0,
-      "aa_cost_per_task": 0.86,
+      "intelligence": 38.0,
+      "aa_cost_per_task": 0.97,
       "release_date": "2026-12-14",
       "context_tokens": 200000,
       "max_output_tokens": 32000,
@@ -329,8 +233,8 @@
       "name": "Hy4 flash Free",
       "aa_slug": "tencent-hy4-flash",
       "aa_name": "Tencent Hy4 Flash",
-      "intelligence": 24.0,
-      "aa_cost_per_task": 0.0562,
+      "intelligence": 22.0,
+      "aa_cost_per_task": 0.0675,
       "release_date": "2026-11-16",
       "context_tokens": 1048576,
       "max_output_tokens": 65536,
@@ -345,34 +249,13 @@
     },
     {
       "provider": "opencode",
-      "model_id": "opencode/mimo-v2.6-flash-free",
-      "source_id": "mimo-v2.6-flash-free",
-      "name": "MiMo-V2.6-Flash Free",
-      "aa_slug": "mimo-v2-6-flash",
-      "aa_name": "MiMo-V2.6-Flash",
-      "intelligence": 27.0,
-      "aa_cost_per_task": 0.13,
-      "release_date": "2026-09-22",
-      "context_tokens": 200000,
-      "max_output_tokens": 32000,
-      "input_price_per_m": 0,
-      "output_price_per_m": 0,
-      "aa_id": "127de816-57d3-4037-8484-480a613cd413",
-      "aa_creator": "Xiaomi",
-      "aa_release_date": "2026-09-21",
-      "aa_input_price_per_m": 0.14,
-      "aa_output_price_per_m": 0.28,
-      "aa_cache_hit_price": 0.0028
-    },
-    {
-      "provider": "opencode",
       "model_id": "opencode/muse-ember-1.1-free",
       "source_id": "muse-ember-1.1-free",
       "name": "Muse Ember 1.1 Free",
       "aa_slug": "muse-ember-1-1",
       "aa_name": "Muse Ember 1.1 (Max)",
-      "intelligence": 41.0,
-      "aa_cost_per_task": 0.0773,
+      "intelligence": 37.0,
+      "aa_cost_per_task": 0.0882,
       "release_date": "2026-12-08",
       "context_tokens": 1048576,
       "max_output_tokens": 270000,
@@ -387,34 +270,13 @@
     },
     {
       "provider": "opencode",
-      "model_id": "opencode/nemotron-3.5-lightning-free",
-      "source_id": "nemotron-3.5-lightning-free",
-      "name": "Nemotron 3.5 Lightning Free",
-      "aa_slug": "nemotron-3-5-lightning",
-      "aa_name": "Nemotron 3.5 Lightning",
-      "intelligence": 6.0,
-      "aa_cost_per_task": 0.24,
-      "release_date": "2026-08-11",
-      "context_tokens": 262144,
-      "max_output_tokens": 262144,
-      "input_price_per_m": 0,
-      "output_price_per_m": 0,
-      "aa_id": "29976311-665a-4b2f-ac72-557c33e0758e",
-      "aa_creator": "NVIDIA",
-      "aa_release_date": "2026-08-11",
-      "aa_input_price_per_m": 0.06,
-      "aa_output_price_per_m": 0.2,
-      "aa_cache_hit_price": 0.035
-    },
-    {
-      "provider": "opencode",
       "model_id": "opencode/nemotron-3.5-super-vl-free",
       "source_id": "nemotron-3.5-super-vl-free",
       "name": "Nemotron 3.5 Super VL Free",
       "aa_slug": "nemotron-3-5-super-vl",
       "aa_name": "Nemotron 3.5 Super VL",
-      "intelligence": 14.0,
-      "aa_cost_per_task": 0.51,
+      "intelligence": 13.0,
+      "aa_cost_per_task": 0.87,
       "release_date": "2026-10-15",
       "context_tokens": 1048576,
       "max_output_tokens": 131072,
@@ -434,8 +296,8 @@
       "name": "Claude Haiku 5.5",
       "aa_slug": "claude-haiku-5-5",
       "aa_name": "Claude Haiku 5.5 (Max)",
-      "intelligence": 37.0,
-      "aa_cost_per_task": 1.87,
+      "intelligence": 34.0,
+      "aa_cost_per_task": 2.28,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -456,40 +318,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/deepseek-v4-pro",
-      "source_id": "deepseek-v4-pro",
-      "name": "DeepSeek V4 Pro",
-      "aa_slug": "deepseek-v4-pro",
-      "aa_name": "DeepSeek V4 Pro 0813 (Max)",
-      "intelligence": 23.0,
-      "aa_cost_per_task": 1.77,
-      "monthly_allowances": {
-        "go": 15.0,
-        "go-plus": 60.0,
-        "go-teams": 20.0
-      },
-      "release_date": "2026-04-24",
-      "context_tokens": 1000000,
-      "max_output_tokens": 384000,
-      "input_price_per_m": 0.66,
-      "output_price_per_m": 1.98,
-      "cache_read_price_per_m": 0.022,
-      "aa_id": "83173329-c09a-41f1-a028-a282a5f908d7",
-      "aa_creator": "DeepSeek",
-      "aa_release_date": "2026-08-13",
-      "aa_input_price_per_m": 1.32,
-      "aa_output_price_per_m": 3.96,
-      "aa_cache_hit_price": 0.044
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/deepseek-v4.1-flash",
       "source_id": "deepseek-v4.1-flash",
       "name": "DeepSeek V4.1 Flash 1214",
       "aa_slug": "deepseek-v4-1-flash",
       "aa_name": "DeepSeek V4.1 Flash 1214 (Max)",
-      "intelligence": 41.0,
-      "aa_cost_per_task": 0.86,
+      "intelligence": 38.0,
+      "aa_cost_per_task": 0.97,
       "monthly_allowances": {
         "go": 100.0,
         "go-plus": 200.0,
@@ -510,67 +345,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/gemini-4-argon",
-      "source_id": "gemini-4-argon",
-      "name": "Gemini 4 Argon",
-      "aa_slug": "gemini-4-argon",
-      "aa_name": "Gemini 4 Argon (High)",
-      "intelligence": 51.0,
-      "aa_cost_per_task": 7.06,
-      "monthly_allowances": {
-        "go": 15.0,
-        "go-plus": 60.0,
-        "go-teams": 20.0
-      },
-      "release_date": "2026-10-13",
-      "context_tokens": 1048576,
-      "max_output_tokens": 65536,
-      "input_price_per_m": 4,
-      "output_price_per_m": 20,
-      "cache_read_price_per_m": 0.2,
-      "aa_id": "d366dfa1-d940-4788-aa73-d298c45699b3",
-      "aa_creator": "Google",
-      "aa_release_date": "2026-09-30",
-      "aa_input_price_per_m": 4,
-      "aa_output_price_per_m": 20,
-      "aa_cache_hit_price": 0.2
-    },
-    {
-      "provider": "opencode-go",
-      "model_id": "opencode-go/glm-5.3",
-      "source_id": "glm-5.3",
-      "name": "GLM-5.3",
-      "aa_slug": "glm-5-3",
-      "aa_name": "GLM-5.3 (Max)",
-      "intelligence": 32.0,
-      "aa_cost_per_task": 5.01,
-      "monthly_allowances": {
-        "go": 200.0,
-        "go-plus": 400.0,
-        "go-teams": 205.0
-      },
-      "release_date": "2026-08-14",
-      "context_tokens": 1000000,
-      "max_output_tokens": 131072,
-      "input_price_per_m": 1.4,
-      "output_price_per_m": 4.4,
-      "cache_read_price_per_m": 0.26,
-      "aa_id": "cd684ea4-b475-4269-b001-d469d06d8a7a",
-      "aa_creator": "Z.ai",
-      "aa_release_date": "2026-08-18",
-      "aa_input_price_per_m": 1.4,
-      "aa_output_price_per_m": 4.4,
-      "aa_cache_hit_price": 0.26
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/glm-5.3-flash",
       "source_id": "glm-5.3-flash",
       "name": "GLM-5.3-Flash",
       "aa_slug": "glm-5-3-flash",
       "aa_name": "GLM-5.3-Flash (Max)",
-      "intelligence": 28.0,
-      "aa_cost_per_task": 0.58,
+      "intelligence": 26.0,
+      "aa_cost_per_task": 0.81,
       "monthly_allowances": {
         "go": 60.0,
         "go-plus": 180.0,
@@ -596,8 +377,8 @@
       "name": "GLM-5.4",
       "aa_slug": "glm-5-4",
       "aa_name": "GLM-5.4 (Max)",
-      "intelligence": 42.0,
-      "aa_cost_per_task": 5.08,
+      "intelligence": 37.0,
+      "aa_cost_per_task": 6.62,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -618,40 +399,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/gpt-5.6-luna",
-      "source_id": "gpt-5.6-luna",
-      "name": "GPT-5.6 Luna",
-      "aa_slug": "gpt-5-6-luna",
-      "aa_name": "GPT-5.6 Luna (Max)",
-      "intelligence": 24.0,
-      "aa_cost_per_task": 0.34,
-      "monthly_allowances": {
-        "go": 15.0,
-        "go-plus": 60.0,
-        "go-teams": 20.0
-      },
-      "release_date": "2026-07-09",
-      "context_tokens": 1050000,
-      "max_output_tokens": 128000,
-      "input_price_per_m": 0.2,
-      "output_price_per_m": 1.2,
-      "cache_read_price_per_m": 0.02,
-      "aa_id": "426d24c8-49ae-482a-b4a8-20f1c53f21c1",
-      "aa_creator": "OpenAI",
-      "aa_release_date": "2026-07-09",
-      "aa_input_price_per_m": 0.2,
-      "aa_output_price_per_m": 1.2,
-      "aa_cache_hit_price": 0.02
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/gpt-6-luna",
       "source_id": "gpt-6-luna",
       "name": "GPT-6 Luna",
       "aa_slug": "gpt-6-luna",
       "aa_name": "GPT-6 Luna (Max)",
-      "intelligence": 28.0,
-      "aa_cost_per_task": 0.2,
+      "intelligence": 24.0,
+      "aa_cost_per_task": 0.27,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -677,8 +431,8 @@
       "name": "Grok 4.7",
       "aa_slug": "grok-4-7",
       "aa_name": "Grok 4.7 (Xhigh)",
-      "intelligence": 35.0,
-      "aa_cost_per_task": 12.43,
+      "intelligence": 34.0,
+      "aa_cost_per_task": 14.89,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -704,8 +458,8 @@
       "name": "Hy4",
       "aa_slug": "tencent-hy4",
       "aa_name": "Tencent Hy4",
-      "intelligence": 35.0,
-      "aa_cost_per_task": 1.03,
+      "intelligence": 32.0,
+      "aa_cost_per_task": 1.19,
       "monthly_allowances": {
         "go": 60.0,
         "go-plus": 240.0,
@@ -731,8 +485,8 @@
       "name": "Hy4 flash",
       "aa_slug": "tencent-hy4-flash",
       "aa_name": "Tencent Hy4 Flash",
-      "intelligence": 24.0,
-      "aa_cost_per_task": 0.0562,
+      "intelligence": 22.0,
+      "aa_cost_per_task": 0.0675,
       "monthly_allowances": {
         "go": 100.0,
         "go-plus": 200.0,
@@ -753,40 +507,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/kimi-k3",
-      "source_id": "kimi-k3",
-      "name": "Kimi K3",
-      "aa_slug": "kimi-k3-low",
-      "aa_name": "Kimi K3 (Low)",
-      "intelligence": 17.0,
-      "aa_cost_per_task": 2.37,
-      "monthly_allowances": {
-        "go": 15.0,
-        "go-plus": 60.0,
-        "go-teams": 20.0
-      },
-      "release_date": "2026-07-16",
-      "context_tokens": 1048576,
-      "max_output_tokens": 1048576,
-      "input_price_per_m": 3,
-      "output_price_per_m": 15,
-      "cache_read_price_per_m": 0.3,
-      "aa_id": "512d17ef-13d2-4f65-bf9b-154b0dec7e8d",
-      "aa_creator": "Kimi",
-      "aa_release_date": "2026-07-16",
-      "aa_input_price_per_m": 3,
-      "aa_output_price_per_m": 15,
-      "aa_cache_hit_price": 0.3
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/kimi-k3.1-pro",
       "source_id": "kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "aa_slug": "kimi-k3-1-pro",
       "aa_name": "Kimi K3.1 Pro",
-      "intelligence": 47.0,
-      "aa_cost_per_task": 3.68,
+      "intelligence": 43.0,
+      "aa_cost_per_task": 4.59,
       "monthly_allowances": {
         "go": 60.0,
         "go-plus": 120.0,
@@ -807,40 +534,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/mimo-v2.6-flash",
-      "source_id": "mimo-v2.6-flash",
-      "name": "MiMo-V2.6-Flash",
-      "aa_slug": "mimo-v2-6-flash",
-      "aa_name": "MiMo-V2.6-Flash",
-      "intelligence": 27.0,
-      "aa_cost_per_task": 0.13,
-      "monthly_allowances": {
-        "go": 60.0,
-        "go-plus": 120.0,
-        "go-teams": 65.0
-      },
-      "release_date": "2026-09-22",
-      "context_tokens": 1048576,
-      "max_output_tokens": 131072,
-      "input_price_per_m": 0.14,
-      "output_price_per_m": 0.28,
-      "cache_read_price_per_m": 0.0028,
-      "aa_id": "127de816-57d3-4037-8484-480a613cd413",
-      "aa_creator": "Xiaomi",
-      "aa_release_date": "2026-09-21",
-      "aa_input_price_per_m": 0.14,
-      "aa_output_price_per_m": 0.28,
-      "aa_cache_hit_price": 0.0028
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/mimo-v2.6-pro",
       "source_id": "mimo-v2.6-pro",
       "name": "MiMo-V2.6-Pro",
       "aa_slug": "mimo-v2-6-pro",
       "aa_name": "MiMo-V2.6-Pro",
-      "intelligence": 30.0,
-      "aa_cost_per_task": 0.26,
+      "intelligence": 27.0,
+      "aa_cost_per_task": 0.32,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -861,40 +561,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/minimax-m3.1-flash",
-      "source_id": "minimax-m3.1-flash",
-      "name": "MiniMax M3.1 Flash",
-      "aa_slug": "minimax-m3-1-flash",
-      "aa_name": "MiniMax-M3.1-Flash",
-      "intelligence": 29.0,
-      "aa_cost_per_task": 0.49,
-      "monthly_allowances": {
-        "go": 20.0,
-        "go-plus": 80.0,
-        "go-teams": 25.0
-      },
-      "release_date": "2026-10-19",
-      "context_tokens": 1000000,
-      "max_output_tokens": 524288,
-      "input_price_per_m": 0.15,
-      "output_price_per_m": 0.6,
-      "cache_read_price_per_m": 0.015,
-      "aa_id": "d49c8680-e29b-400e-9511-824f7ddebe07",
-      "aa_creator": "MiniMax",
-      "aa_release_date": "2026-10-19",
-      "aa_input_price_per_m": 0.15,
-      "aa_output_price_per_m": 0.6,
-      "aa_cache_hit_price": 0.015
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/minimax-m4",
       "source_id": "minimax-m4",
       "name": "MiniMax M4",
       "aa_slug": "minimax-m4",
       "aa_name": "MiniMax-M4 (Max)",
-      "intelligence": 47.0,
-      "aa_cost_per_task": 1.74,
+      "intelligence": 43.0,
+      "aa_cost_per_task": 1.91,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -915,40 +588,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/minimax-m3",
-      "source_id": "minimax-m3",
-      "name": "MiniMax-M3",
-      "aa_slug": "minimax-m3",
-      "aa_name": "MiniMax-M3",
-      "intelligence": 19.0,
-      "aa_cost_per_task": 1.29,
-      "monthly_allowances": {
-        "go": 60.0,
-        "go-plus": 180.0,
-        "go-teams": 65.0
-      },
-      "release_date": "2026-06-01",
-      "context_tokens": 1000000,
-      "max_output_tokens": 131072,
-      "input_price_per_m": 0.3,
-      "output_price_per_m": 1.2,
-      "cache_read_price_per_m": 0.06,
-      "aa_id": "277f939a-985b-4b37-859d-b3eabc7c0b26",
-      "aa_creator": "MiniMax",
-      "aa_release_date": "2026-06-01",
-      "aa_input_price_per_m": 0.3,
-      "aa_output_price_per_m": 1.2,
-      "aa_cache_hit_price": 0.06
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/muse-ember-1.1",
       "source_id": "muse-ember-1.1",
       "name": "Muse Ember 1.1",
       "aa_slug": "muse-ember-1-1",
       "aa_name": "Muse Ember 1.1 (Max)",
-      "intelligence": 41.0,
-      "aa_cost_per_task": 0.0773,
+      "intelligence": 37.0,
+      "aa_cost_per_task": 0.0882,
       "monthly_allowances": {
         "go": 60.0,
         "go-plus": 240.0,
@@ -969,67 +615,13 @@
     },
     {
       "provider": "opencode-go",
-      "model_id": "opencode-go/qwen3.8-flash",
-      "source_id": "qwen3.8-flash",
-      "name": "Qwen3.8 Flash",
-      "aa_slug": "qwen3-8-flash-next",
-      "aa_name": "Qwen3.8-Flash-Next",
-      "intelligence": 28.0,
-      "aa_cost_per_task": 0.57,
-      "monthly_allowances": {
-        "go": 30.0,
-        "go-plus": 90.0,
-        "go-teams": 35.0
-      },
-      "release_date": "2026-08-26",
-      "context_tokens": 1000000,
-      "max_output_tokens": 131072,
-      "input_price_per_m": 0.15,
-      "output_price_per_m": 0.47,
-      "cache_read_price_per_m": 0.016,
-      "aa_id": "9ac3908c-9eb2-44db-8c01-3ec7da6fc2ae",
-      "aa_creator": "Alibaba",
-      "aa_release_date": "2026-08-26",
-      "aa_input_price_per_m": 0.15,
-      "aa_output_price_per_m": 0.47,
-      "aa_cache_hit_price": 0.016
-    },
-    {
-      "provider": "opencode-go",
-      "model_id": "opencode-go/qwen3.8-max",
-      "source_id": "qwen3.8-max",
-      "name": "Qwen3.8 Max",
-      "aa_slug": "qwen3-8-max",
-      "aa_name": "Qwen3.8 Max (0902)",
-      "intelligence": 34.0,
-      "aa_cost_per_task": 10.03,
-      "monthly_allowances": {
-        "go": 15.0,
-        "go-plus": 60.0,
-        "go-teams": 20.0
-      },
-      "release_date": "2026-08-03",
-      "context_tokens": 1000000,
-      "max_output_tokens": 131072,
-      "input_price_per_m": 2,
-      "output_price_per_m": 6,
-      "cache_read_price_per_m": 0.25,
-      "aa_id": "b112af07-3bd5-4647-b09f-b23204361bb2",
-      "aa_creator": "Alibaba",
-      "aa_release_date": "2026-09-02",
-      "aa_input_price_per_m": 2,
-      "aa_output_price_per_m": 6,
-      "aa_cache_hit_price": 0.25
-    },
-    {
-      "provider": "opencode-go",
       "model_id": "opencode-go/qwen4-max",
       "source_id": "qwen4-max",
       "name": "Qwen4 Max",
       "aa_slug": "qwen4-max",
       "aa_name": "Qwen4 Max",
-      "intelligence": 43.0,
-      "aa_cost_per_task": 3.27,
+      "intelligence": 39.0,
+      "aa_cost_per_task": 3.72,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
@@ -1055,8 +647,8 @@
       "name": "Step 5",
       "aa_slug": "step-5",
       "aa_name": "Step 5",
-      "intelligence": 40.0,
-      "aa_cost_per_task": 1.48,
+      "intelligence": 36.0,
+      "aa_cost_per_task": 1.93,
       "monthly_allowances": {
         "go": 60.0,
         "go-plus": 180.0,
@@ -1078,7 +670,47 @@
   ],
   "skipped": [
     {
+      "model": "opencode-go/deepseek-v4-pro",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/glm-5.3",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/gpt-5.6-luna",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/kimi-k3",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/mimo-v2.6-flash",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/minimax-m3",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/minimax-m3.1-flash",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/qwen3.8-max",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/qwen3.8-flash",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
       "model": "opencode-go/qwen3.7-plus",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode-go/gemini-4-argon",
       "reason": "no AA intelligence/cost data"
     },
     {
@@ -1087,6 +719,38 @@
     },
     {
       "model": "opencode-go/deepseek-v4.1-flash-fast",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-6-2-astra",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-6-astra",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-6-sol",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-6-1-sol",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-5-6-terra",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "openai/gpt-5-6-luna",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode/mimo-v2.6-flash-free",
+      "reason": "no AA intelligence/cost data"
+    },
+    {
+      "model": "opencode/nemotron-3.5-lightning-free",
       "reason": "no AA intelligence/cost data"
     }
   ]
