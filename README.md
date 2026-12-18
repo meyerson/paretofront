@@ -43,6 +43,27 @@ over the next 5 hours / week / month?*
    `usage_state` from local OpenCode, Codex and Claude logs (and, optionally,
    the official OpenCode Go usage endpoint).
 
+System overview:
+
+```mermaid
+flowchart LR
+  AA["Artificial Analysis API"] --> SN["scripts/build_snapshot.py"]
+  GO["OpenCode Go models + usage"] --> SN
+  CX["chatgpt.com/codex/pricing"] --> SN
+  SN --> SNAP["site/snapshot.json (committed)"]
+  SNAP --> CORE["site/core.js (ParetoCore)"]
+  CORE --> SITE["Static site"]
+  CORE --> API["Worker API /api/v1/* + remote MCP"]
+  SITE --> W["Cloudflare Worker: paretofront.net"]
+  API --> W
+  subgraph Local["Local machine — prompts/secrets never leave it"]
+    LOGS["OpenCode/Codex/Claude logs"] --> US["scripts/usage_state.py (usage_state v1)"]
+    GOAPI["Go usage endpoint"] --> US
+    US --> SKILL["Skill route.py / thin router plugin"]
+  end
+  SKILL -->|"numbers only: usage_state, floor, units"| API
+```
+
 Providers and plans in the catalog:
 
 | Provider | Plan id | Price | Allowance basis |
@@ -458,6 +479,23 @@ refreshed snapshot back to `main`, rebuilds `dist/worker.js`, uploads the
 Worker to Cloudflare, and smoke-tests the live `/api/v1/health` (must match
 the new snapshot's `fetched_at`) and `/api/v1/rank`. Pushes made by the
 workflow's `GITHUB_TOKEN` do not re-trigger the workflow.
+
+```mermaid
+flowchart TD
+  push["push to main<br/>(site/ worker/ scripts/ tests/ Justfile)"] --> run
+  sched["cron every 4h (UTC) + workflow_dispatch"] --> run
+  subgraph GH["GitHub Actions — refresh.yml"]
+    run["checkout main"] --> fetch["build_snapshot.py<br/>fetch AA + Go + Codex pricing"]
+    fetch --> validate["validate site/snapshot.json"]
+    validate --> commitb["commit refreshed snapshot back to main"]
+    commitb --> build["build_worker.py → dist/worker.js"]
+    build --> deploy{"Cloudflare secrets set?"}
+    deploy -->|"yes"| cf["deploy_cloudflare.py<br/>upload Worker (--no-domains)"]
+    deploy -->|"no"| warn["warn: deploy skipped"]
+    cf --> smoke["smoke test live paretofront.net<br/>/api/v1/health fetched_at match + /api/v1/rank"]
+  end
+  smoke --> live["live site + API updated"]
+```
 
 Repository Actions secrets (Settings → Secrets and variables → Actions):
 
