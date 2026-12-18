@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-18T03:44:47Z",
+  "fetched_at": "2026-12-18T10:17:01Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
