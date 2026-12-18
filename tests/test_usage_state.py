@@ -9,6 +9,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import usage_state  # noqa: E402
 
 
+def test_codex_keeps_zero_and_does_not_invent_missing_week():
+    result = {"rateLimits": {"planType": "plus", "primary": {
+        "windowDurationMins": 300, "usedPercent": 0, "resetsAt": 1800000000}}}
+    plan, windows = usage_state.decode_codex_limits(result)
+    assert plan == "plus"
+    assert windows == {"5h": {"used_pct": 0, "resets_at": "2027-01-15T08:00:00Z"}}
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), FileNotFoundError(), ValueError("signed out")])
+def test_unavailable_codex_quota_stays_unknown(monkeypatch, error):
+    async def unavailable():
+        raise error
+    monkeypatch.setattr(usage_state, "read_codex_limits", unavailable)
+    assert usage_state.fetch_codex_limits() == ("unknown", {})
+
+
 def make_snapshot(tmp_path: Path) -> Path:
     snapshot = {
         "schema_version": 1,
@@ -506,3 +522,156 @@ def test_v1_subscriptions_unknown_without_evidence(tmp_path):
     subscriptions = result["usage_state"]["subscriptions"]
     assert subscriptions["opencode-go/go"]["coverage"] == "unknown"
     assert subscriptions["opencode-go/go"]["observed_usd"] is None
+
+
+def make_credential_db(db_path: Path, rows: list) -> Path:
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """CREATE TABLE credential (
+            id TEXT, integration_id TEXT, label TEXT, value TEXT,
+            connector_id TEXT, method_id TEXT, active INTEGER,
+            time_created INTEGER, time_updated INTEGER
+        )"""
+    )
+    conn.executemany("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def credential_row(row_id, value, active=1, time_created=1, time_updated=1, integration_id="opencode"):
+    return (row_id, integration_id, "label", value, None, "oauth", active, time_created, time_updated)
+
+
+GO_USAGE_PAYLOAD = {
+    "usage": {
+        "rolling": {"percent": 3, "status": "ok", "resetsAt": "2026-12-17T15:00:00Z"},
+        "weekly": {"percent": 4, "status": "ok", "resetsAt": "2026-12-21T00:00:00Z"},
+        "monthly": {"percent": 32, "status": "ok", "resetsAt": "2027-01-01T00:00:00Z"},
+    }
+}
+
+
+class FakeGoResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return json.dumps(GO_USAGE_PAYLOAD).encode("utf-8")
+
+
+def capture_go_request(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["request"] = request
+        return FakeGoResponse()
+
+    monkeypatch.setattr(usage_state.urllib.request, "urlopen", fake_urlopen)
+    return captured
+
+
+def test_read_opencode_credential_token_skips_malformed_and_inactive(tmp_path):
+    db_path = make_credential_db(
+        tmp_path / "opencode.db",
+        [
+            credential_row("old", json.dumps({"access": "dummy-old"}), time_updated=1),
+            credential_row("bad", "{not json", time_updated=3),
+            credential_row(
+                "good",
+                json.dumps({"type": "oauth", "access": "dummy-access", "refresh": "dummy-refresh"}),
+                time_updated=2,
+            ),
+            credential_row("inactive", json.dumps({"access": "dummy-inactive"}), active=0, time_updated=4),
+            credential_row(
+                "other",
+                json.dumps({"access": "dummy-other"}),
+                integration_id="other",
+                time_updated=5,
+            ),
+        ],
+    )
+    token, error = usage_state.read_opencode_credential_token(db_path)
+    assert error is None
+    assert token == "dummy-access"
+
+
+def test_fetch_go_usage_uses_local_credential_when_env_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    db_path = make_credential_db(
+        tmp_path / "opencode.db",
+        [credential_row("good", json.dumps({"access": "dummy-credential-token"}))],
+    )
+    captured = capture_go_request(monkeypatch)
+    windows, error = usage_state.fetch_go_usage(opencode_db=db_path)
+    assert error is None
+    assert captured["request"].get_header("Authorization") == "Bearer dummy-credential-token"
+    assert captured["request"].get_header("User-agent") == "paretofront-usage-state/1.0"
+    assert windows["5h"]["used_pct"] == 3
+    assert windows["week"]["used_pct"] == 4
+    assert windows["month"]["used_pct"] == 32
+
+
+def test_fetch_go_usage_env_overrides_local_credential(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "dummy-env-token")
+    db_path = make_credential_db(
+        tmp_path / "opencode.db",
+        [credential_row("good", json.dumps({"access": "dummy-credential-token"}))],
+    )
+    captured = capture_go_request(monkeypatch)
+    windows, error = usage_state.fetch_go_usage(opencode_db=db_path)
+    assert error is None
+    assert captured["request"].get_header("Authorization") == "Bearer dummy-env-token"
+    assert windows["week"]["used_pct"] == 4
+
+
+def test_fetch_go_usage_explicit_key_overrides_env_and_credential(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "dummy-env-token")
+    db_path = make_credential_db(
+        tmp_path / "opencode.db",
+        [credential_row("good", json.dumps({"access": "dummy-credential-token"}))],
+    )
+    captured = capture_go_request(monkeypatch)
+    windows, error = usage_state.fetch_go_usage(api_key="dummy-explicit-token", opencode_db=db_path)
+    assert error is None
+    assert captured["request"].get_header("Authorization") == "Bearer dummy-explicit-token"
+    assert windows["month"]["used_pct"] == 32
+
+
+def test_fetch_go_usage_missing_db_returns_clear_error_without_network(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+
+    def fail_urlopen(*args, **kwargs):
+        raise AssertionError("urlopen must not be called without a token")
+
+    monkeypatch.setattr(usage_state.urllib.request, "urlopen", fail_urlopen)
+    windows, error = usage_state.fetch_go_usage(opencode_db=tmp_path / "missing.db")
+    assert windows is None
+    assert "missing OpenCode credential store" in error
+
+
+def test_fetch_go_usage_malformed_db_returns_clear_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    db_path = tmp_path / "opencode.db"
+    db_path.write_text("not a sqlite database", encoding="utf-8")
+    windows, error = usage_state.fetch_go_usage(opencode_db=db_path)
+    assert windows is None
+    assert "unreadable OpenCode credential store" in error
+
+
+def test_fetch_go_usage_no_usable_credential_returns_clear_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    db_path = make_credential_db(
+        tmp_path / "opencode.db",
+        [
+            credential_row("bad", "{not json", time_updated=2),
+            credential_row("empty", json.dumps({"access": "", "refresh": "dummy-refresh-only"}), time_updated=1),
+        ],
+    )
+    windows, error = usage_state.fetch_go_usage(opencode_db=db_path)
+    assert windows is None
+    assert "no active OpenCode credential" in error
+    assert "dummy-refresh-only" not in error

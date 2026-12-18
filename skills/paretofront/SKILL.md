@@ -12,6 +12,10 @@ Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
 
 ## Workflow
 
+For `usage_stats` or “how much quota is left?”, run `python3 scripts/route.py --usage-stats`.
+Codex supplies ChatGPT quota through its signed-in app-server. Each percentage
+is specific to the displayed window; missing provider readings are unknown.
+
 1. **Clarify / accept inputs.** Confirm a short generic task label (e.g.
    `code-edit`, `planning`, `review`), a quality floor (default 40 for
    execution, 47 for planning), a horizon (default `week`), and any
@@ -25,11 +29,12 @@ Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
    ```
 
    This runs the local collector `scripts/usage_state.py` and prints only the
-   `usage_state` object. If `OPENCODE_GO_API_KEY` is set in the environment,
-   the collector's `--go-usage` mode also queries authoritative OpenCode Go
-   usage from `https://opencode.ai/inference/go/v1/usage` with that Bearer
-   token. The key is optional; it is sent only to `opencode.ai`, never to
-   ParetoFront, and must never be printed.
+   `usage_state` object. Go quota is fetched automatically: the collector's
+   `--go-usage` mode queries authoritative OpenCode Go usage from
+   `https://opencode.ai/inference/go/v1/usage` with `OPENCODE_GO_API_KEY`
+   if set, otherwise the active local OpenCode login (credential store).
+   The token is sent only to `opencode.ai`, never to ParetoFront, and
+   must never be printed.
 
    If the script is unavailable, ask the user for their remaining allowances
    manually. **Never invent usage.** Missing data must be reported as
@@ -65,5 +70,6 @@ Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
   content.
 - Never upload raw logs or tokens. `usage_state` contains only aggregates
   (per-model USD used, per-subscription observed USD and window percentages).
-- `OPENCODE_GO_API_KEY` is optional, is used only against `opencode.ai`,
-  and must never be printed, logged, or sent to ParetoFront.
+- The Go token (`OPENCODE_GO_API_KEY` if set, otherwise the active local
+  OpenCode login from the credential store) is used only against
+  `opencode.ai` and must never be printed, logged, or sent to ParetoFront.

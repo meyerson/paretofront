@@ -27,7 +27,6 @@ from pathlib import Path
 DEFAULT_ROUTE_URL = "https://paretofront.net/api/v1/route"
 DEFAULT_SUBSCRIPTIONS = [
     {"provider": "opencode-go", "plan": "go"},
-    {"provider": "openai", "plan": "pro-200"},
 ]
 HTTP_TIMEOUT_SECONDS = 15
 COLLECTOR_TIMEOUT_SECONDS = 120
@@ -189,14 +188,29 @@ def filter_usage_state_to_subscriptions(usage_state: dict, subscriptions: list) 
         filtered["subscriptions"] = {
             key: value for key, value in subs.items() if key in allowed
         }
+        providers = {item["provider"] for item in subscriptions}
+        def included(model_id):
+            return model_id.partition("/")[0] in providers
+        def keep_models(values):
+            return {key: value for key, value in values.items() if included(key)}
+        if "used_allowance_usd" in filtered:
+            filtered["used_allowance_usd"] = keep_models(filtered["used_allowance_usd"])
+        if "windows" in filtered:
+            filtered["windows"] = {
+                key: {**window, "used_allowance_usd": keep_models(window["used_allowance_usd"])}
+                if "used_allowance_usd" in window else window
+                for key, window in filtered["windows"].items()
+            }
+        if "exhausted_model_ids" in filtered:
+            filtered["exhausted_model_ids"] = [k for k in filtered["exhausted_model_ids"] if included(k)]
     return filtered
 
 
 def collect_usage_state() -> dict:
     collector = require_collector()
-    extra_args = ["--windows"]
-    if os.environ.get("OPENCODE_GO_API_KEY"):
-        extra_args.append("--go-usage")
+    # Always ask for Go usage: the collector falls back to the local
+    # OpenCode credential when OPENCODE_GO_API_KEY is unset.
+    extra_args = ["--windows", "--go-usage"]
     try:
         output = run_collector(collector, extra_args)
     except SystemExit as exc:
@@ -214,10 +228,16 @@ def collect_usage_state() -> dict:
     return normalize_usage_state(output)
 
 
-def parse_subscriptions(raw: str | None) -> list:
+def parse_subscriptions(raw: str | None, usage_state=None) -> list:
+    detected = next((key.split("/", 1)[1] for key, entry in
+                     (usage_state or {}).get("subscriptions", {}).items()
+                     if key.startswith("openai/") and entry.get("source") == "provider"), None)
     text = raw if raw is not None else os.environ.get("PARETOFRONT_SUBSCRIPTIONS")
     if text is None:
-        return [dict(item) for item in DEFAULT_SUBSCRIPTIONS]
+        bundle = [dict(item) for item in DEFAULT_SUBSCRIPTIONS]
+        if detected in {"plus", "go", "free", "pro-100", "pro-200", "pro-500"}:
+            bundle.append({"provider": "openai", "plan": detected})
+        return bundle
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -241,6 +261,8 @@ def parse_subscriptions(raw: str | None) -> list:
                 file=sys.stderr,
             )
             raise SystemExit(2)
+        if item["provider"] == "openai" and detected and item["plan"] != detected:
+            raise SystemExit(f"Configured OpenAI plan {item['plan']} differs from Codex plan {detected}")
     return parsed
 
 
@@ -352,6 +374,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         )
     )
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--usage-stats", action="store_true", help="show subscription quota windows")
     mode.add_argument(
         "--print-usage",
         action="store_true",
@@ -376,7 +399,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--horizon",
         default="week",
-        choices=("day", "week", "month"),
+        choices=("5h", "week", "month"),
         help="allowance horizon; default: week",
     )
     parser.add_argument(
@@ -396,7 +419,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             'JSON list, e.g. \'[{"provider":"opencode-go","plan":"go"}]\'; '
-            "default: $PARETOFRONT_SUBSCRIPTIONS or opencode-go/go + openai/pro-200"
+            "default: $PARETOFRONT_SUBSCRIPTIONS or OpenCode Go and the detected Codex plan"
         ),
     )
     parser.add_argument(
@@ -423,7 +446,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.print_usage:
         print(json.dumps(usage_state, indent=2))
         return 0
-    subscriptions = parse_subscriptions(args.subscriptions)
+    if args.usage_stats:
+        print("Subscription | Window | Used | Remaining | Reset (UTC) | Source")
+        for key, entry in usage_state.get("subscriptions", {}).items():
+            windows = entry.get("windows", {})
+            names = ("5h", "week") if key.startswith("openai/") else windows or ("—",)
+            for name in names:
+                window = windows.get(name, {})
+                pct = window.get("used_pct") if entry.get("source") == "provider" else None
+                used = "unknown" if pct is None else f"{pct:g}%"
+                left = "unknown" if pct is None else f"{100-pct:g}%"
+                print(f"{key} | {name} | {used} | {left} | {window.get('resets_at') or 'unknown'} | "
+                      f"{'provider' if pct is not None else 'unknown'}")
+        return 0
+    subscriptions = parse_subscriptions(args.subscriptions, usage_state)
     payload = {
         "horizon": args.horizon,
         "task": args.task,

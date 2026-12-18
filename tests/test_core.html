@@ -88,10 +88,9 @@
 
   check('rank: cheap model is on frontier', frontierIds.indexOf('opencode-go/cheap') !== -1);
   check('rank: strong model is on frontier', frontierIds.indexOf('opencode-go/strong') !== -1);
-  check('rank: openai model is on frontier', frontierIds.indexOf('openai/model') !== -1);
+  check('rank: unpublished cost excluded from frontier', frontierIds.indexOf('openai/model') === -1);
   check('rank: dominated model is off frontier', byId['opencode-go/dominated'].on_frontier === false);
-  // Codex default 1:1 assumption: effective cost equals AA list cost.
-  check('rank: codex 1:1 default cost equals list cost', eq(byId['openai/model'].cost, 2.0));
+  check('rank: subscription fee is not allowance', byId['openai/model'].cost === null);
   check('rank: go weekly binding cap', byId['opencode-go/cheap'].binding_cap === 'weekly');
   check('rank: summary counts models', ranked.summary.model_count === 4);
   check('rank: horizon echoed', ranked.horizon.key === 'week' && eq(ranked.horizon.days, 7));
@@ -351,7 +350,8 @@
       { provider: 'openai', plan: 'pro-200' }
     ],
     quality_floor: 40,
-    usage_state: { used_allowance_usd: { 'opencode-go/strong': 49.5 } }
+    usage_state: { used_allowance_usd: { 'opencode-go/strong': 49.5 },
+      subscriptions: { 'openai/pro-200': { source: 'provider', windows: { week: { used_pct: 0 } } } } }
   });
   check('route: insufficient Go allowance falls back to OpenAI', routedFallback.recommendation && routedFallback.recommendation.model_id === 'openai/model');
   check('route: shortfall visible in rejected list', routedFallback.rejected.some(function (r) {
@@ -365,7 +365,8 @@
       { provider: 'openai', plan: 'pro-200' }
     ],
     quality_floor: 60,
-    usage_state: { used_allowance_usd: { 'openai/model': 46.16 } }
+    usage_state: { subscriptions: { 'openai/pro-200': { source: 'provider',
+      windows: { '5h': { used_pct: 100 }, week: { used_pct: 12 } } } } }
   });
   check('route: no feasible model returns null recommendation', routedExhausted.recommendation === null);
   check('route: exhausted model rejected as exhausted', routedExhausted.rejected.some(function (r) {
@@ -398,6 +399,12 @@
   var catalog = ParetoCore.subscriptionCatalog(snapshot);
   var horizonKeys = catalog.horizons.map(function (h) { return h.key; });
   check('catalog: horizons include week', horizonKeys.indexOf('week') !== -1);
+  check('catalog: horizons are exactly 5h/week/month', horizonKeys.join(',') === '5h,week,month');
+  var threwQuarter = false, threwYear = false;
+  try { ParetoCore.parseHorizon('quarter'); } catch (e) { threwQuarter = true; }
+  try { ParetoCore.parseHorizon('year'); } catch (e) { threwYear = true; }
+  check('horizon: quarter rejected', threwQuarter);
+  check('horizon: year rejected', threwYear);
   check('catalog: providers include both', catalog.providers.length === 2);
   check('catalog: exposes default uncertainty config', !!catalog.uncertainty && catalog.uncertainty.draws === 2000);
 

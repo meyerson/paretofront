@@ -43,20 +43,16 @@
         <legend>Horizon</legend>
         <div class="segmented" role="radiogroup" aria-label="Horizon">
           <label class="seg">
+            <input type="radio" name="horizon" value="5h">
+            <span>5 hours</span>
+          </label>
+          <label class="seg">
             <input type="radio" name="horizon" value="week" checked>
             <span>Week</span>
           </label>
           <label class="seg">
             <input type="radio" name="horizon" value="month">
             <span>Month</span>
-          </label>
-          <label class="seg">
-            <input type="radio" name="horizon" value="quarter">
-            <span>Quarter</span>
-          </label>
-          <label class="seg">
-            <input type="radio" name="horizon" value="year">
-            <span>Year</span>
           </label>
         </div>
         <p class="muted small" id="horizonHint">Costs are spread over the allowance available in this horizon.</p>
@@ -192,8 +188,7 @@
   <section class="card" id="api" aria-labelledby="api-heading">
     <h2 id="api-heading">Long-running agents: API &amp; MCP</h2>
     <p>The same ranking runs headless for agents. Subscriptions are input context only — plans, never API keys or account
-      secrets — and the horizon is first-class: <code>week</code>, <code>month</code>, <code>quarter</code>,
-      <code>year</code>, or <code>{"days": N}</code>.</p>
+      secrets — and the horizon is first-class: <code>5h</code>, <code>week</code>, <code>month</code>, or <code>{"days": N}</code>.</p>
 
     <h3>Rank models</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/rank -H 'content-type: application/json' -d '{"horizon":"week"}'</code></pre>

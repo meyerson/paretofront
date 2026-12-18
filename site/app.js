@@ -10,7 +10,7 @@
   var OPENCODE_COLOR = '#15803d';
   var CODEX_COLOR = '#6d28d9';
   var AMBER = '#d97706';
-  var HORIZONS = ['week', 'month', 'quarter', 'year'];
+  var HORIZONS = ['5h', 'week', 'month'];
   var PARAM_KEY = { 'opencode-go': 'go', 'opencode': 'opencode', 'openai': 'codex' };
   var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   var UNCERTAINTY_PARAMS = {
@@ -1038,7 +1038,11 @@
     // Horizon hint reflects core label
     var hint = byId('horizonHint');
     if (hint && result.horizon) {
-      hint.textContent = 'Horizon: ' + result.horizon.label + ' (' + result.horizon.days + ' days). Costs are spread over the allowance available in this horizon.';
+      if (result.horizon.key === '5h') {
+        hint.textContent = 'Horizon: 5 hours. Costs are spread over the allowance available in this horizon.';
+      } else {
+        hint.textContent = 'Horizon: ' + result.horizon.label + ' (' + result.horizon.days + ' days). Costs are spread over the allowance available in this horizon.';
+      }
     }
     var fetched = byId('snapshotFetched');
     var fetchedAt = (result.snapshot && result.snapshot.fetched_at) || snapshot.fetched_at;

@@ -130,7 +130,7 @@ function uncertaintySchema() {
 
 function horizonSchema() {
   return {
-    description: "week | month | quarter | year | 5h | {days: N}",
+    description: "5h | week | month | {days: N}",
     oneOf: [
       { type: "string" },
       {

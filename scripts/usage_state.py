@@ -11,7 +11,9 @@ The result can be posted directly to /api/v1/route or /api/v1/plan. Existing
 output keys (generated_at, snapshot, window, usage_state.used_allowance_usd,
 totals, sources, price_notes, unmapped) are unchanged. By default only local
 files are read; ``--go-usage`` additionally fetches the authoritative OpenCode
-Go usage endpoint (the API token is never printed). ``--windows`` computes
+Go usage endpoint using ``OPENCODE_GO_API_KEY`` if set, otherwise the active
+local OpenCode login from the OpenCode credential store (the token is sent
+only to opencode.ai and is never printed). ``--windows`` computes
 per-model spend for the 5h/week/month quota windows ending at ``--until`` and
 sets the top-level ``used_allowance_usd``/``window.since`` to the week window.
 
@@ -26,6 +28,7 @@ null (not 0, so "no visibility" is distinguishable from "no spend").
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -43,6 +46,60 @@ DEFAULT_SOURCES = ("opencode", "codex", "claude")
 WINDOW_NAMES = ("5h", "week", "month")
 GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 GO_PROVIDER = "opencode-go"
+
+
+async def read_codex_limits():
+    proc = await asyncio.create_subprocess_exec(
+        "codex", "app-server", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def send(message):
+        proc.stdin.write(json.dumps(message).encode() + b"\n")
+        await proc.stdin.drain()
+
+    async def request(number, method, params):
+        await send({"id": number, "method": method, "params": params})
+        while line := await proc.stdout.readline():
+            reply = json.loads(line)
+            if reply.get("id") == number:
+                if "error" in reply:
+                    raise ValueError("Codex quota request declined")
+                return reply["result"]
+        raise ValueError("Codex disconnected")
+
+    try:
+        await request(1, "initialize", {"clientInfo": {"name": "paretofront", "version": "1"}})
+        await send({"method": "initialized"})
+        return await request(2, "account/rateLimits/read", {})
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+
+
+def decode_codex_limits(reply):
+    limits = (reply.get("rateLimitsByLimitId") or {}).get("codex") or reply["rateLimits"]
+    plan = limits.get("planType") or "unknown"
+    windows = {}
+    for slot in ("primary", "secondary"):
+        window = limits.get(slot) or {}
+        name = {300: "5h", 10080: "week"}.get(window.get("windowDurationMins"))
+        pct = window.get("usedPercent")
+        if name and type(pct) in (int, float) and 0 <= pct <= 100:
+            reset = window.get("resetsAt")
+            windows[name] = {"used_pct": pct, "resets_at": iso_utc(parse_timestamp(reset)) if reset else None}
+    return plan, windows
+
+
+def fetch_codex_limits():
+    try:
+        return decode_codex_limits(asyncio.run(asyncio.wait_for(read_codex_limits(), 6)))
+    except (OSError, TimeoutError, ValueError, KeyError, AttributeError, TypeError):
+        return "unknown", {}
 
 
 def utc_now() -> datetime:
@@ -158,18 +215,80 @@ def parse_go_usage(payload) -> dict:
     return result
 
 
-def fetch_go_usage(api_key: str | None = None) -> tuple[dict | None, str | None]:
+def default_opencode_db_path() -> Path:
+    return (
+        Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        / "opencode"
+        / "opencode.db"
+    )
+
+
+_CREDENTIAL_TOKEN_KEYS = ("access", "api_key", "key", "token")
+
+
+def read_opencode_credential_token(db_path) -> tuple[str | None, str | None]:
+    """Read the active opencode token from the OpenCode credential store.
+
+    Return (token, error); exactly one is not None. Reads the SQLite DB
+    read-only, skips malformed rows, and picks the most recently updated
+    active ``opencode`` row. Never includes a secret in the error message.
+    """
+    path = Path(db_path)
+    if not path.exists():
+        return None, f"missing OpenCode credential store: {path}"
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        return None, f"unreadable OpenCode credential store: {exc}"
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT value FROM credential "
+                "WHERE integration_id = 'opencode' AND active = 1 "
+                "ORDER BY time_updated DESC, time_created DESC"
+            ).fetchall()
+        except sqlite3.Error as exc:
+            return None, f"unreadable OpenCode credential store: {exc}"
+    finally:
+        conn.close()
+    for (value,) in rows:
+        try:
+            payload = json.loads(value) if value else None
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key in _CREDENTIAL_TOKEN_KEYS:
+            token = payload.get(key)
+            if isinstance(token, str) and token:
+                return token, None
+    return None, "no active OpenCode credential found in credential store"
+
+
+def fetch_go_usage(
+    api_key: str | None = None, opencode_db=None
+) -> tuple[dict | None, str | None]:
     """Fetch authoritative OpenCode Go usage; return (windows, error).
 
     Exactly one of the two is not None. Never raises for fetch/parse failures
     and never includes the token in the returned error message.
+
+    Token resolution order: explicit ``api_key`` -> nonempty
+    ``OPENCODE_GO_API_KEY`` env var -> active local OpenCode credential.
     """
-    token = api_key if api_key is not None else os.environ.get("OPENCODE_GO_API_KEY")
+    token = api_key or os.environ.get("OPENCODE_GO_API_KEY") or None
     if not token:
-        return None, "missing OPENCODE_GO_API_KEY"
+        db_path = Path(opencode_db) if opencode_db is not None else default_opencode_db_path()
+        token, error = read_opencode_credential_token(db_path)
+        if token is None:
+            return None, error
     request = urllib.request.Request(
         GO_USAGE_URL,
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": "paretofront-usage-state/1.0",
+        },
         method="GET",
     )
     try:
@@ -673,8 +792,16 @@ def build_subscriptions(
     observed_at: str | None,
     provider_windows: dict | None = None,
     provider_error: str | None = None,
+    window_used: dict | None = None,
+    codex_limits=None,
 ) -> dict:
-    """Build usage_state v1 subscriptions (see module docstring coverage rule)."""
+    """Build usage_state v1 subscriptions (see module docstring coverage rule).
+
+    Every subscription carries explicit ``windows`` entries for 5h/week/month
+    with ``used_pct``/``resets_at`` keys: provider values for Go, nulls (with
+    per-window local ``observed_usd`` when ``window_used`` is given) for local
+    estimates, and nulls throughout when coverage is unknown.
+    """
     if provider_windows is not None:
         if not isinstance(provider_windows, dict) or not all(
             isinstance(value, dict) for value in provider_windows.values()
@@ -708,17 +835,59 @@ def build_subscriptions(
         if provider:
             usd_by_provider[provider] = usd_by_provider.get(provider, 0.0) + float(usd)
 
+    def window_usd_by_provider(window_name: str, provider_name: str) -> float | None:
+        if not isinstance(window_used, dict):
+            return None
+        per_model = window_used.get(window_name)
+        if not isinstance(per_model, dict):
+            return None
+        total = 0.0
+        for model_id, usd in per_model.items():
+            if _provider_of(model_id) == provider_name:
+                total += float(usd)
+        return round(total, 6)
+
     subscriptions: dict[str, dict] = {}
+    if codex_limits:
+        remember("openai")
     for provider in providers:
         matched = messages_by_provider.get(provider, 0)
         is_go = provider == GO_PROVIDER
-        if is_go and provider_windows is not None:
-            source, coverage, windows = "provider", "complete", provider_windows
+        plan = plan_map.get(provider, "default")
+        if provider == "openai":
+            plan, windows = codex_limits or ("unknown", {})
+            source = "provider" if windows else "unknown"
+            coverage = "complete" if len(windows) == 2 else "partial" if windows else "unknown"
+        elif is_go and provider_windows is not None:
+            source, coverage = "provider", "complete"
+            windows = {}
+            for window_name in WINDOW_NAMES:
+                raw_window = provider_windows.get(window_name)
+                raw_window = raw_window if isinstance(raw_window, dict) else {}
+                windows[window_name] = {
+                    "used_pct": raw_window.get("used_pct"),
+                    "status": raw_window.get("status"),
+                    "resets_at": raw_window.get("resets_at"),
+                }
         elif matched > 0:
-            source, coverage, windows = "local_estimate", "partial", {}
+            source, coverage = "local_estimate", "partial"
+            windows = {
+                window_name: {
+                    "used_pct": None,
+                    "resets_at": None,
+                    "observed_usd": window_usd_by_provider(window_name, provider),
+                }
+                for window_name in WINDOW_NAMES
+            }
         else:
-            source, coverage, windows = "unknown", "unknown", {}
+            source, coverage = "unknown", "unknown"
+            windows = {
+                window_name: {"used_pct": None, "resets_at": None, "observed_usd": None}
+                for window_name in WINDOW_NAMES
+            }
         entry = {
+            "provider": provider,
+            "plan": plan,
             "source": source,
             "coverage": coverage,
             "observed_at": observed_at,
@@ -727,7 +896,7 @@ def build_subscriptions(
         }
         if is_go and provider_error:
             entry["provider_error"] = provider_error
-        subscriptions[f"{provider}/{plan_map.get(provider, 'default')}"] = entry
+        subscriptions[f"{provider}/{plan}"] = entry
     return subscriptions
 
 
@@ -741,6 +910,7 @@ def build_result(
     until: datetime | None = None,
     *,
     compute_windows: bool = False,
+    codex_limits=None,
     provider_windows: dict | None = None,
     provider_error: str | None = None,
 ) -> dict:
@@ -783,7 +953,8 @@ def build_result(
     total = round(sum(used.values()), 6)
     observed_at = iso_utc(until_effective if until_effective is not None else generated_at_dt)
     subscriptions = build_subscriptions(
-        snapshot, agg, used, unmapped, observed_at, provider_windows, provider_error
+        snapshot, agg, used, unmapped, observed_at, provider_windows, provider_error,
+        windows_map, codex_limits
     )
     usage_state: dict = {
         "version": 1,
@@ -853,7 +1024,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--go-usage",
         action="store_true",
-        help="Fetch authoritative OpenCode Go usage (Bearer $OPENCODE_GO_API_KEY); failures are reported in JSON, exit stays 0",
+        help="Fetch authoritative OpenCode Go usage (Bearer $OPENCODE_GO_API_KEY if set, otherwise the active local OpenCode login); failures are reported in JSON, exit stays 0",
     )
     parser.add_argument("--pretty", action="store_true")
     return parser.parse_args(argv)
@@ -895,7 +1066,7 @@ def main(argv: list[str] | None = None) -> int:
         provider_windows: dict | None = None
         provider_error: str | None = None
         if args.go_usage:
-            provider_windows, provider_error = fetch_go_usage()
+            provider_windows, provider_error = fetch_go_usage(opencode_db=args.opencode_db)
         result = build_result(
             args.snapshot,
             args.opencode_db,
@@ -905,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
             since,
             until,
             compute_windows=args.windows,
+            codex_limits=fetch_codex_limits() if "codex" in sources and not args.until else None,
             provider_windows=provider_windows,
             provider_error=provider_error,
         )

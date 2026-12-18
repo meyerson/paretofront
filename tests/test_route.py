@@ -35,10 +35,35 @@ def test_filter_leaves_other_fields_alone():
     }
     filtered = route.filter_usage_state_to_subscriptions(usage_state, DEFAULT_BUNDLE)
     assert filtered["subscriptions"] == {}
-    assert filtered["used_allowance_usd"] == usage_state["used_allowance_usd"]
+    assert filtered["used_allowance_usd"] == {}
     assert filtered["windows"] == usage_state["windows"]
 
 
 def test_filter_without_subscriptions_object_is_noop():
     usage_state = {"version": 1, "used_allowance_usd": {}}
     assert route.filter_usage_state_to_subscriptions(usage_state, DEFAULT_BUNDLE) == usage_state
+
+
+def test_auto_bundle_uses_detected_plus_and_rejects_mismatch(monkeypatch):
+    import pytest
+    monkeypatch.delenv("PARETOFRONT_SUBSCRIPTIONS", raising=False)
+    state = {"subscriptions": {"openai/plus": {"source": "provider"}}}
+    assert {"provider": "openai", "plan": "plus"} in route.parse_subscriptions(None, state)
+    with pytest.raises(SystemExit, match="differs from Codex"):
+        route.parse_subscriptions('[{"provider":"openai","plan":"pro-200"}]', state)
+    assert not any(s["provider"] == "openai" for s in route.parse_subscriptions(None, {}))
+
+
+def test_collect_usage_state_passes_go_usage_without_env_key(monkeypatch):
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    monkeypatch.setattr(route, "require_collector", lambda: Path("collector.py"))
+    captured = {}
+
+    def stub_run_collector(collector, extra_args):
+        captured["args"] = list(extra_args)
+        return {"usage_state": {"version": 1, "used_allowance_usd": {}}}
+
+    monkeypatch.setattr(route, "run_collector", stub_run_collector)
+    state = route.collect_usage_state()
+    assert captured["args"] == ["--windows", "--go-usage"]
+    assert state == {"version": 1, "used_allowance_usd": {}}

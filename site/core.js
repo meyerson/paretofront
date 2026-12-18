@@ -26,9 +26,7 @@
   var HORIZON_PRESETS = {
     '5h': { key: '5h', label: '5 hours', days: 5 / 24 },
     week: { key: 'week', label: 'Week', days: 7 },
-    month: { key: 'month', label: 'Month', days: DAYS_PER_MONTH },
-    quarter: { key: 'quarter', label: 'Quarter', days: DAYS_PER_MONTH * 3 },
-    year: { key: 'year', label: 'Year', days: DAYS_PER_MONTH * 12 }
+    month: { key: 'month', label: 'Month', days: DAYS_PER_MONTH }
   };
 
   function fail(message) {
@@ -50,8 +48,6 @@
   function formatDays(days) {
     if (Math.abs(days - 7) < 1e-9) return 'week';
     if (Math.abs(days - DAYS_PER_MONTH) < 1e-6) return 'month';
-    if (Math.abs(days - DAYS_PER_MONTH * 3) < 1e-6) return 'quarter';
-    if (Math.abs(days - DAYS_PER_MONTH * 12) < 1e-6) return 'year';
     return round(days, 2) + ' days';
   }
 
@@ -69,7 +65,7 @@
           return { key: 'custom', label: formatDays(parsedDays), days: parsedDays };
         }
       }
-      fail("Unknown horizon '" + input + "'. Use 5h, week, month, quarter, year, or {\"days\": N}.");
+      fail("Unknown horizon '" + input + "'. Use 5h, week, month, or {\"days\": N}.");
     }
     if (typeof input === 'number') {
       if (input > 0 && isFinite(input)) {
@@ -154,7 +150,8 @@
           item.weekly_allowance_usd,
           'subscriptions[' + index + '].weekly_allowance_usd'
         );
-        if (weeklyOverride <= 0) fail('weekly_allowance_usd must be greater than 0 when provided');
+        if (weeklyOverride < 0) fail('weekly_allowance_usd must be greater than 0 when provided');
+        if (weeklyOverride === 0) weeklyOverride = null; // zero carries no quota information; treat as missing
       }
       return {
         provider: providerId,
@@ -219,8 +216,7 @@
         var bindingCap;
         var allowanceSource;
         var extra = {};
-        if (subscription.monthly_usd === 0 &&
-            (subscription.provider === 'openai' || subscription.provider === 'opencode')) {
+        if (subscription.monthly_usd === 0 && subscription.provider === 'opencode') {
           allowanceUsd = null;
           bindingCap = 'free_plan';
           allowanceSource = providerCatalog.name + ' ' + subscription.plan_name +
@@ -248,9 +244,11 @@
             bindingCap = 'weekly_allowance_override';
             allowanceSource = 'user_override: $' + subscription.weekly_allowance_usd + '/week';
           } else {
-            allowanceUsd = fee;
-            bindingCap = 'assumed_1:1';
-            allowanceSource = 'assumed: weekly allowance = weekly fee (OpenAI does not publish Pro dollar allowance)';
+            // The subscription fee is not a dollar quota: never infer a balance from it.
+            allowanceUsd = null;
+            bindingCap = 'unknown_allowance';
+            allowanceSource = 'unpublished: OpenAI does not publish a dollar allowance; supply weekly_allowance_usd or fresh provider percentage windows';
+            extra.unknown_allowance = true;
           }
         } else {
           fail('No pricing logic for provider ' + subscription.provider);
@@ -258,7 +256,9 @@
         if (allowanceUsd !== null && !(allowanceUsd > 0)) {
           fail('computed allowance must be > 0 for ' + model.model_id);
         }
-        var costRaw = allowanceUsd === null ? 0 : fee * model.aa_cost_per_task / allowanceUsd;
+        var costRaw = allowanceUsd === null
+          ? (extra.unknown_allowance ? null : 0)
+          : fee * model.aa_cost_per_task / allowanceUsd;
         rows.push({
           provider: subscription.provider,
           provider_name: providerCatalog.name,
@@ -415,7 +415,8 @@
     var xMin = Infinity;
     var xMax = -Infinity;
     rows.forEach(function (row, index) {
-      var unmetered = row.allowance_usd === null || row.binding_cap === 'free_plan';
+      var unknownAllowance = !!(row.extra && row.extra.unknown_allowance) || row.binding_cap === 'unknown_allowance';
+      var unmetered = !unknownAllowance && (row.allowance_usd === null || row.binding_cap === 'free_plan');
       var assumed = row.binding_cap === 'assumed_1:1';
       var sigma = unmetered ? 0 : Math.sqrt(
         cfg.sigma_log_cost * cfg.sigma_log_cost +
@@ -467,7 +468,11 @@
         var zIntel = radius * Math.cos(theta);
         var zCost = radius * Math.sin(theta);
         sampledIntel[m] = rows[m].intelligence + cfg.sigma_intelligence * zIntel;
-        var unmeteredDraw = rows[m].allowance_usd === null || rows[m].binding_cap === 'free_plan';
+        if (rows[m].binding_cap === 'unknown_allowance') {
+          sampledCost[m] = Infinity;
+          continue;
+        }
+        var unmeteredDraw = rows[m].binding_cap === 'free_plan';
         var point = Math.max(rows[m].cost_raw, 1e-12);
         sampledCost[m] = unmeteredDraw ? 0 : point * Math.exp(sigmas[m] * zCost);
       }
@@ -475,6 +480,7 @@
       var bestIntel = -Infinity;
       for (var k = 0; k < count; k++) {
         var idx = order[k];
+        if (!isFinite(sampledCost[idx])) continue;
         if (sampledIntel[idx] > bestIntel + 1e-12) {
           probs[idx] += 1;
           bestIntel = sampledIntel[idx];
@@ -787,7 +793,7 @@
           row.remaining_allowance_usd = isMarked ? 0 : null;
           row._usable_remaining_allowance_usd = isMarked ? 0 : null;
           row.exhausted = isMarked;
-          row.remaining_cost_raw = isMarked ? null : 0;
+          row.remaining_cost_raw = isMarked || row.binding_cap === 'unknown_allowance' ? null : 0;
         } else {
           var remaining = isMarked ? 0 : row.allowance_usd * Math.max(0, 1 - group.fraction);
           row.remaining_allowance_usd = remaining;
@@ -883,6 +889,22 @@
       }
 
       group.rows.forEach(function (row) {
+        if (row.provider === 'openai') {
+          var readings = [];
+          if (subEntry && subEntry.source === 'provider') {
+            ['5h', 'week'].forEach(function (name) {
+              var window = (subEntry.windows || {})[name];
+              if (window && window.used_pct != null &&
+                  !(Date.parse(window.resets_at) <= Date.parse(subEntry.observed_at))) {
+                readings.push(Number(window.used_pct));
+              }
+            });
+          }
+          row._quotaUnknown = row.binding_cap === 'unknown_allowance' && readings.length === 0;
+          row._quotaReserved = readings.some(function (pct) { return pct >= 100 * (1 - reserveFraction); });
+          if (readings.indexOf(100) >= 0) row._marked_exhausted = true;
+          if (readings.length) row._providerRemainingPct = 100 - Math.max.apply(null, readings);
+        }
         row.usage_coverage = group.coverage;
         row.usage_source = group.source;
       });
@@ -938,7 +960,7 @@
       var unmeteredPlan = row.allowance_usd === null;
       if (unmeteredPlan) {
         needed = 0;
-        if (row._marked_exhausted) ok = false;
+        if (row._marked_exhausted || row._quotaUnknown || row._quotaReserved) ok = false;
       } else if (!row._marked_exhausted && row._usable_remaining_allowance_usd + 1e-9 >= needed) {
         consumed = needed;
         var group = usageInfo.groupForRow(row);
@@ -1161,10 +1183,10 @@
       var requiredAllowanceUsd;
       var feasible;
       if (unmetered) {
-        effectiveTaskCost = markedExhausted ? null : 0;
-        baselineEffectiveTaskCost = 0;
+        effectiveTaskCost = markedExhausted || row.binding_cap === 'unknown_allowance' ? null : 0;
+        baselineEffectiveTaskCost = effectiveTaskCost;
         requiredAllowanceUsd = 0;
-        feasible = !markedExhausted;
+        feasible = !markedExhausted && !row._quotaUnknown;
       } else {
         effectiveTaskCost = usableRemainingUsd > 0
           ? row.subscription_fee_usd * estimatedUsageUsd / usableRemainingUsd
@@ -1176,6 +1198,7 @@
         feasible = !exhausted && usableRemainingUsd + 1e-9 >= estimatedUsageUsd;
       }
       var belowFloor = row.intelligence < qualityFloor;
+      if (row._quotaReserved) feasible = false;
       var remainingAfterUsd = unmetered
         ? (markedExhausted ? 0 : null)
         : Math.max(0, usableRemainingUsd - requiredAllowanceUsd);
@@ -1184,7 +1207,9 @@
         var parts = [];
         parts.push(row.name + ' (' + row.provider_name + ' ' + row.plan_name + ') intelligence ' + round(row.intelligence, 2));
         if (qualityFloor > 0) parts.push('meets quality floor ' + round(qualityFloor, 2));
-        if (unmetered) {
+        if (row.binding_cap === 'unknown_allowance') {
+          parts.push(row._providerRemainingPct == null ? 'quota unknown' : row._providerRemainingPct + '% remaining in binding provider window');
+        } else if (unmetered) {
           parts.push('is unmetered, so the task needs no allowance');
         } else {
           parts.push(
@@ -1192,7 +1217,7 @@
             ' remaining allowance (of $' + round(allowanceUsd, 4) + ')'
           );
         }
-        parts.push('effective task cost $' + (effectiveTaskCost === null ? 'null' : round(effectiveTaskCost, 6)));
+        if (effectiveTaskCost !== null) parts.push('effective task cost $' + round(effectiveTaskCost, 6));
         return parts.join(' ');
       }
 
@@ -1230,6 +1255,7 @@
         var reason;
         if (belowFloor) reason = 'below_quality_floor';
         else if (exhausted) reason = 'exhausted';
+        else if (row._quotaUnknown) reason = 'unknown_quota';
         else reason = 'insufficient_allowance';
         var shortfall = unmetered ? 0 : Math.max(0, requiredAllowanceUsd - remainingAllowanceUsd);
         rejected.push({

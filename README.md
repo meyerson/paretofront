@@ -9,7 +9,7 @@ Live: <https://paretofront.net> · Math and uncertainty model: <https://paretofr
 
 ParetoFront does not sell inference. It answers: *for the subscription bundle
 I already have, which models give the most intelligence per effective dollar
-over the next 5 hours / week / month / quarter / year?*
+over the next 5 hours / week / month?*
 
 ## How it works
 
@@ -50,16 +50,16 @@ Providers and plans in the catalog:
 | `opencode-go` (OpenCode Go) | `go` | $10/mo | Per-model monthly allowance from the Go models endpoint |
 | `opencode-go` | `go-plus` | $40/mo | Per-model monthly allowance, plan-specific |
 | `opencode-go` | `go-teams` | $20/member/mo | Per-model monthly allowance, plan-specific |
-| `openai` (ChatGPT / Codex Pro) | `pro-100` | $100/mo | Unpublished dollar allowance — assumed 1:1 (below) |
-| `openai` | `pro-200` | $200/mo (default assumption) | Unpublished dollar allowance — assumed 1:1 (below) |
-| `openai` | `pro-500` | $500/mo | Unpublished dollar allowance — assumed 1:1 (below) |
+| `openai` (ChatGPT / Codex Pro) | `pro-100` | $100/mo | Unpublished dollar allowance |
+| `openai` | `pro-200` | $200/mo | Unpublished dollar allowance |
+| `openai` | `pro-500` | $500/mo | Unpublished dollar allowance |
 
 One subscription per provider per request. Default bundle (when none is
 given): OpenCode Go `go` + Codex Pro `pro-200`, horizon `week`.
 
 ## Formulas and assumptions
 
-Horizons: `5h`, `week`, `month`, `quarter`, `year`, or `{"days": N}`.
+Horizons: `5h`, `week`, `month`, or `{"days": N}`.
 A month is `7 * 52/12 = 30.333` days; a week is 7 days.
 
 ```
@@ -73,11 +73,9 @@ effective_cost_per_task = horizon_fee_usd * aa_cost_per_task / horizon_allowance
   - weekly cap: `50% of monthly allowance * max(1, days / 7)`
   - monthly cap: `100% of monthly allowance * max(1, days / 30.333)`
   - The binding cap is returned as `binding_cap` (`5h` / `weekly` / `monthly`).
-- **Codex Pro allowance** is unpublished. Default assumption: weekly
-  allowance = weekly fee at 1:1 value, so effective cost = the AA list
-  cost/task. Pass `weekly_allowance_usd` on the subscription to model a
-  known allowance; it scales as `weekly_allowance_usd * days / 7`
-  (`binding_cap: weekly_allowance_override` vs the default `assumed_1:1`).
+- **Codex allowance** is read from the signed-in Codex app-server. The
+  subscription fee does not determine a dollar balance. An explicit
+  `weekly_allowance_usd` supplies a separate user-defined dollar model.
 - **Shared subscription allowance** (`usage_state` v1): a subscription's
   consumption fraction is `sum(used_i / allowance_i)` across its models
   (a provider-reported window percentage overrides this); per-model
@@ -94,9 +92,8 @@ Caveats:
   your invoice (there is no per-token invoice for a flat subscription).
 - Go allowances use the published per-model monthly_usage caps; actual
   enforcement (windows, resets, plan sharing) is the provider's.
-- Codex Pro results depend entirely on the 1:1 assumption unless you
-  supply `weekly_allowance_usd`. Treat Codex-vs-Go gaps under that
-  assumption as indicative only.
+- Codex quota percentages indicate availability; they do not establish
+  the dollar cost of a future task.
 - The frontier is only as good as the snapshot (next section).
 
 ## Uncertainty
@@ -329,7 +326,7 @@ curl -s https://paretofront.net/api/v1/route \
 - **Precedence** (per horizon, highest first): provider-reported percentage
   for the horizon's window > `windows[window].used_allowance_usd` > the
   legacy top-level `used_allowance_usd` map. Horizon mapping: `5h` -> `5h`,
-  `week` -> `week`, `month` -> `month`; `quarter` / `year` / custom horizons
+  `week` -> `week`, `month` -> `month`; custom horizons
   have no window and fall through to the legacy map.
 - **Shared allowance**: a subscription's consumption fraction is
   `sum(used_i / allowance_i)` across its models (provider percentage
@@ -368,8 +365,10 @@ in `sources` without failing. Unmapped models (not present in the snapshot,
 e.g. OpenCode free models today) are listed per source under `unmapped` and
 excluded from `used_allowance_usd`.
 
-`--go-usage` queries the official OpenCode Go usage endpoint (needs
-`OPENCODE_GO_API_KEY`; the token is never printed). Failures degrade to
+`--go-usage` queries the official OpenCode Go usage endpoint automatically,
+using `OPENCODE_GO_API_KEY` if set, otherwise the active local OpenCode login
+from the OpenCode credential store (the token is sent only to `opencode.ai`
+and never printed). Failures degrade to
 `coverage: unknown` plus a `provider_error` entry, with exit code 0.
 Coverage per subscription: `provider` / `complete` when the Go API succeeds;
 `local_estimate` / `partial` when local logs matched; `unknown` / `unknown`
@@ -397,14 +396,16 @@ symlink the directory to `~/.config/opencode/skills/paretofront`.
 `scripts/route.py` modes:
 
 - `--print-usage` collects `usage_state` locally and prints only that object
-  (no network, except the optional Go query if `OPENCODE_GO_API_KEY` is set).
+  (no network except the automatic Go query, which uses `OPENCODE_GO_API_KEY`
+  if set, otherwise the active local OpenCode credential).
 - `--route` collects `usage_state` and POSTs to `/api/v1/route`, printing a
   compact recommendation.
 
 Collector resolution order: `$PARETOFRONT_USAGE_SCRIPT` env >
 `usage_state.py` alongside `route.py` >
 `~/gits/paretofront/scripts/usage_state.py`. Default subscriptions:
-`$PARETOFRONT_SUBSCRIPTIONS` JSON, or `opencode-go/go` + `openai/pro-200`.
+`$PARETOFRONT_SUBSCRIPTIONS` JSON, or `opencode-go/go` plus the detected Codex
+plan when supported. Use `route.py --usage-stats` to display provider quota.
 
 ## Thin router plugin
 
@@ -413,8 +414,9 @@ Collector resolution order: `$PARETOFRONT_USAGE_SCRIPT` env >
 sends a generic label like `executor task` — never prompt text — to
 `/api/v1/route`, respects an explicitly chosen model, and never rewrites
 config/model files or blocks startup on the network. It runs the collector
-with `--windows` (plus `--go-usage` when `OPENCODE_GO_API_KEY` is set),
-passes `usage_state` v1 through, and retries once without unknown models.
+with `--windows --go-usage` (the collector uses `OPENCODE_GO_API_KEY` if set,
+otherwise the active local OpenCode credential), passes `usage_state` v1
+through, and retries once without unknown models.
 Overrides: `PARETOFRONT_SUBSCRIPTIONS` (JSON) and
 `PARETOFRONT_USAGE_SCRIPT` (path).
 
