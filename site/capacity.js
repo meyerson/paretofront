@@ -16,8 +16,8 @@
  * Pool units are horizon-allowance fractions for metered plans (Go monthly
  * allowances normalized per model, OpenAI weekly-override dollars), and AA
  * units for actual $0 free subscriptions when settings.freeUnits is
- * supplied (burn is 1 there and cost is $0). Paid plans without a dollar
- * override are always excluded.
+ * supplied (burn is 1 there and cost is $0). In listPreview mode all
+ * models use AA prices and unpriced plans have unknown capacity.
  *
  * Unknown allowances are excluded by default (never inferred from fees).
  * Provider window percentages/resets win over local maps; with no reset
@@ -384,7 +384,7 @@
           name: row.name,
           pool: pool.key,
           score: round(row.intelligence, 2),
-          cost: round(costFor(row), 8),
+          cost: round(settings.listPreview === true ? row.aa_list_cost_per_task : costFor(row), 8),
           burn: round(burnFor(row), 10),
           capacity: round(capacity, 8)
         });
@@ -564,36 +564,37 @@
       if (pool.rows.length && pool.rows.every(function (row) {
         return row.allowance_usd === null || row.allowance_usd === undefined;
       })) {
-        // Unpublished quota. Only an actual $0 subscription may use the
-        // caller-supplied free-unit assumption; a paid plan without a
-        // dollar override stays excluded.
         var isActualFree = sub.monthly_usd === 0;
-        if (!isActualFree) {
+        if (!isActualFree && settings.listPreview !== true) {
           note(poolLabel(pool) + ': left out because its dollar allowance is unknown. ' +
             'Add a weekly allowance under Subscriptions.');
           return;
         }
-        if (freeUnits === null) {
+        if (isActualFree && freeUnits === null && settings.listPreview !== true) {
           note(poolLabel(pool) + ': left out because its free quota is unknown. ' +
             'Add assumed free units if you have a credible figure.');
           return;
         }
-        if (!(freeUnits > 0)) {
+        if (isActualFree && freeUnits === 0) {
           note(poolLabel(pool) + ': left out because no free units were assumed.');
           return;
         }
-        // Provider exhaustion wins over the assumed capacity unless a
-        // known reset lands by the deadline.
+        // Even a conditional preview must respect reported exhaustion.
         var providerBlocked = ['5h', 'week', 'month'].some(function (winKey) {
           var entry = providerWindow(subEntry, winKey);
           var pct = windowPct(entry);
-          if (pct === null || pct < 100) return false;
+          if (pct === null || pct < 100 * (1 - reserve)) return false;
           var resetMs = windowResetMs(entry);
           if (resetMs !== null && startMs !== null && resetMs <= startMs) return false;
           return resetMs === null || deadlineMs === null || resetMs > deadlineMs;
         });
         if (providerBlocked) {
           note(poolLabel(pool) + ': provider quota is exhausted with no reset before the deadline.');
+          return;
+        }
+        if (!isActualFree || freeUnits === null) {
+          note(poolLabel(pool) + ': AA list-price preview only; available capacity is unknown.');
+          emitRows(pool, null, function () { return 0; });
           return;
         }
         note(poolLabel(pool) + ': using your assumed free-unit quota; actual limits are unknown.');

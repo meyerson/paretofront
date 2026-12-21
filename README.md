@@ -133,7 +133,8 @@ Caveats:
 Choose subscriptions to preview the model split. The routine, moderate and
 complex sliders rebalance the same sample, keeping total work fixed. Bars show
 each model’s share by difficulty; teal rings mark allocated models on the
-frontier. Open **Adjust sample, time & quota** for exact counts and overrides.
+frontier. Use the efficiency–quality slider without entering a budget.
+Open **Advanced: budget, sample & quota** for subscription budgeting and overrides.
 
 Ask your assistant to **use ParetoFront to plan this job within $1 over 8 hours**.
 The skill breaks the job into pieces locally, estimates difficulty and size,
@@ -163,11 +164,14 @@ advanced settings. The browser and Worker share `site/capacity.js` and
   windows; provider reset times before the deadline are counted, or a pro-rata
   refresh scenario is assumed when resets are unknown. It does **not** cap
   execution runtime and does not change the selected amortization horizon.
-- **Unknown and free quotas:** unknown/free allowances are never inferred from
-  the fee. They are excluded and flagged as unknown unless you supply an
-  explicit assumed number of **AA units** for the deadline (`Assumed free
-  units`); provider usage percentages alone give no dollar quota. OpenAI rows
-  without `weekly_allowance_usd` are unknown allowance.
+- **Unknown and free quotas:** by default the website compares efficiency
+  using AA list prices across providers, without requiring a dollar budget.
+  The cost–quality slider moves between plans with the best available coverage.
+  This assumes enough capacity on plans with unknown quotas, subject to known
+  exhaustion. **Subscription budget**, API and MCP allocations require
+  `weekly_allowance_usd` for paid ChatGPT. Free plans require explicit
+  `Assumed free units` for subscription budgeting. Neither fees nor percentages imply
+  a dollar quota.
 - **Objective and approximation:** plans respect floors, shared-pool
   capacities and the budget. The search maximizes **coverage** first (tasks
    assigned), then summed AA scores (once per task), then hard-tier coverage.

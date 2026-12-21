@@ -40,7 +40,11 @@
 #planner .pf-task-hard input { accent-color: #b45309; }
 #planner .pf-mix strong, #planner .pf-share strong { text-align: right; font-variant-numeric: tabular-nums; }
 #planner .pf-mix + .pf-block { margin-top: 16px; }
-#planner .pf-share { grid-template-columns: minmax(0, 42%) 1fr 3rem; overflow-wrap: anywhere; min-height: 44px; }
+#planner label.pf-block:not([hidden]) { display: block; }
+#planner label.pf-block select, #planner #pf-preview-quality { width: 100%; display: block; margin-top: 5px; }
+#planner .pf-block[hidden] { display: none; }
+#planner .pf-share { grid-template-columns: minmax(0, 42%) 1fr 3rem; overflow-wrap: anywhere; min-height: 58px; }
+#planner .pf-share .pf-model-sub { display: block; font-size: .78rem; font-weight: 500; color: var(--pf-muted); }
 #planner .pf-share .pf-bar-track { height: 14px; }
 #planner .pf-share .pf-bar-fill { display: flex; overflow: hidden; }
 #planner .pf-share .pf-bar-hard { background: #b45309; }

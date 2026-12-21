@@ -46,6 +46,9 @@
   }
 
   var settings = defaultSettings();
+  var preview = false;
+  var previewPreference = true;
+  var qualityStep = 0;
   var built = false;
   var refs = {};
   var snapshotToken = 0;
@@ -201,10 +204,15 @@
     if (hash.indexOf(SCENARIO_PREFIX) !== 0) return;
     try {
       var parsed = JSON.parse(decodeURIComponent(hash.slice(SCENARIO_PREFIX.length)));
+      var step = parsed && parsed.previewQuality;
+      if (step !== undefined && scenarioNumberValid(step, 0, 100)) delete parsed.previewQuality;
       if (!scenarioObjectValid(parsed)) {
         scenarioLinkError = 'Scenario link ignored: invalid settings or unsupported fields. Defaults are in use; no usage was imported.';
         return;
       }
+      // Existing links from the allocator describe an amortized budget.
+      previewPreference = step !== undefined;
+      qualityStep = step || 0;
       settings.counts = parsed.counts.slice();
       settings.units = parsed.units.slice();
       settings.floors = parsed.floors.slice();
@@ -356,7 +364,7 @@
     refs.horizonChip = el('span', 'pf-chip pf-chip-soft', 'Horizon: week');
     meta.appendChild(refs.bundleChip);
     meta.appendChild(refs.horizonChip);
-    refs.openaiLink = el('a', 'pf-hint', 'Include ChatGPT in this split → Set a weekly allowance');
+    refs.openaiLink = el('a', 'pf-hint', 'Set a weekly allowance to budget ChatGPT');
     refs.openaiLink.href = '#weekly-openai';
     refs.openaiLink.addEventListener('click', function () {
       document.getElementById('advanced-openai').open = true;
@@ -430,8 +438,23 @@
     refs.totalTasks = el('p', 'pf-total', '');
     taskFieldset.appendChild(refs.totalTasks);
 
+    refs.mode = el('label', 'pf-block pf-field-label', 'Planning mode');
+    refs.basis = el('select');
+    refs.basis.id = 'pf-basis';
+    refs.basis.appendChild(new Option('Work split · no budget required', 'list'));
+    refs.basis.appendChild(new Option('Subscription budget', 'budget'));
+    refs.mode.appendChild(refs.basis);
+    refs.preference = el('label', 'pf-block pf-field-label', 'Efficiency ↔ Higher quality');
+    refs.qualityRange = el('input', 'pf-range');
+    refs.qualityRange.type = 'range';
+    refs.qualityRange.id = 'pf-preview-quality';
+    refs.qualityRange.value = qualityStep;
+    refs.preference.appendChild(refs.qualityRange);
+    controls.appendChild(refs.preference);
+
     // Budget
     var budgetBlock = el('div', 'pf-block');
+    refs.budgetBlock = budgetBlock;
     var budgetLabel = el('label', 'pf-field-label pf-block-label', 'Amortized budget (USD)');
     budgetLabel.htmlFor = 'pf-budget-number';
     budgetBlock.appendChild(budgetLabel);
@@ -483,9 +506,11 @@
 
     // Advanced
     var advanced = el('details', 'pf-advanced');
-    var summary = el('summary', null, 'Adjust sample, time & quota');
+    var summary = el('summary', null, 'Advanced: budget, sample & quota');
     advanced.appendChild(summary);
     var advBody = el('div', 'pf-advanced-body');
+    advBody.appendChild(refs.mode);
+    advBody.appendChild(el('p', 'pf-hint', 'Efficiency compares AA list prices at the same coverage. Subscription budget limits the share of your prepaid fees used by the sample.'));
     advBody.appendChild(taskFieldset);
     advBody.appendChild(deadlineBlock);
 
@@ -866,6 +891,14 @@
   }
 
   function bindEvents() {
+    refs.basis.addEventListener('change', function () {
+      previewPreference = refs.basis.value === 'list';
+      render();
+    });
+    refs.qualityRange.addEventListener('input', function () {
+      qualityStep = Number(refs.qualityRange.value);
+      render();
+    });
     refs.mix.forEach(function (field, i) {
       var start;
       field.slider.addEventListener('input', function () {
@@ -958,10 +991,21 @@
       : 'Sample · fresh quota';
     refs.scenarioChip.classList.toggle('pf-chip-usage', !!settings.usage);
     var bundle = bundleLabel(lastOptions);
-    refs.openaiLink.hidden = !(lastOptions.subscriptions || []).some(function (sub) {
+    var unpriced = (lastOptions.subscriptions || []).some(function (sub) {
       return sub.provider === 'openai' && sub.plan !== 'free' && !sub.weekly_allowance_usd;
     });
-    refs.freeLink.hidden = settings.freeUnits !== null || !(lastOptions.subscriptions || []).some(function (sub) {
+    preview = previewPreference;
+    byId('budgetHorizon').hidden = preview;
+    refs.basis.value = preview ? 'list' : 'budget';
+    refs.preference.hidden = !preview;
+    refs.budgetBlock.hidden = preview;
+    refs.details.hidden = preview;
+    if (preview) {
+      refs.details.open = false;
+      refs.scenarioChip.textContent = settings.usage ? 'Estimate · imported quota' : 'Sample split';
+    }
+    refs.openaiLink.hidden = preview || !unpriced;
+    refs.freeLink.hidden = preview || settings.freeUnits !== null || !(lastOptions.subscriptions || []).some(function (sub) {
       return sub.plan === 'free';
     });
     refs.bundleChip.textContent = bundle ? 'Bundle: ' + bundle : 'No subscriptions';
@@ -1292,7 +1336,7 @@
       var count = row.counts.reduce(function (sum, n) { return sum + n; }, 0);
       remaining -= count;
       var model = cached.models.find(function (m) { return m.id === row.id; });
-      return { id: row.id, name: row.name || row.id, count: count, counts: row.counts, score: model.score };
+      return { id: row.id, name: row.name || row.id, count: count, counts: row.counts, score: model.score, unknown: model.capacity === null };
     }).sort(function (a, b) { return a.score - b.score; });
     if (remaining) rows.push({ name: 'Unassigned', count: remaining });
     var percents = splitPercentages(rows.map(function (row) { return row.count; }));
@@ -1300,7 +1344,13 @@
       var line = el('div', 'pf-share');
       if (row.id) shares[row.id] = percents[i];
       else line.classList.add('pf-unassigned');
-      line.appendChild(el('span', null, row.name));
+      var name = el('span', null, row.name);
+      if (row.id) {
+        var provider = row.id.split('/')[0];
+        var source = provider === 'openai' ? 'ChatGPT' : provider === 'opencode' ? 'OpenCode Free' : 'OpenCode Go';
+        name.appendChild(el('small', 'pf-model-sub', source + (row.unknown ? ' · quota unknown' : '')));
+      }
+      line.appendChild(name);
       var track = el('div', 'pf-bar-track');
       var fill = el('div', 'pf-bar-fill');
       fill.style.width = percents[i] + '%';
@@ -1324,9 +1374,11 @@
     var subscribed = (lastOptions.subscriptions || []).length > 0;
     var caption = !subscribed ? 'Select a subscription above.' :
       !total ? 'Move a slider to try a sample mix.' :
+      preview && remaining === total ? 'No eligible models. Check the selected plans and remaining quota.' :
+      preview ? (rows.some(function (row) { return row.unknown; }) ? 'This split assumes enough quota on plans with unknown limits.' : '') :
       remaining === total ? 'No work fits. Check your allowance or increase the budget.' :
       fmtMoney(planCost(selected)) + ' amortized · ' + total + ' sample tasks over ' + settings.hours + 'h';
-    refs.split.appendChild(el('p', 'pf-split-caption', caption));
+    if (caption) refs.split.appendChild(el('p', 'pf-split-caption', caption));
     refs.frontierLink.hidden = !subscribed;
     document.dispatchEvent(new CustomEvent('pf-allocation', { detail: { shares: shares } }));
   }
@@ -1365,8 +1417,8 @@
       if (!build()) { pendingRender = true; return; }
     }
     updateChrome();
-    var capacityKey = snapshotToken + '|' + lastOptionsKey + '|' + settingsKey(false);
-    var renderKey = capacityKey + '|budget=' + settings.budget;
+    var capacityKey = snapshotToken + '|' + lastOptionsKey + '|' + settingsKey(false) + '|list=' + preview;
+    var renderKey = capacityKey + '|budget=' + settings.budget + '|quality=' + qualityStep;
     if (renderKey === lastRenderKey && cached.plans) return;
 
     var selected = null;
@@ -1376,7 +1428,9 @@
         if (typeof window.PFCapacity !== 'function') {
           throw new Error('The capacity engine (PFCapacity) is not loaded yet.');
         }
-        var capacity = window.PFCapacity(lastSnapshot, lastOptions, cloneSettings());
+        var capacitySettings = cloneSettings();
+        capacitySettings.listPreview = preview;
+        var capacity = window.PFCapacity(lastSnapshot, lastOptions, capacitySettings);
         if (!capacity || !Array.isArray(capacity.models)) {
           throw new Error('The capacity engine returned no models.');
         }
@@ -1413,6 +1467,17 @@
     }
 
     showError('');
+    if (preview) {
+      // Compare plans with the same best coverage, so quality upgrades
+      // never drop work just to afford a higher-scoring model.
+      var maxCovered = cached.plans.reduce(function (n, p) { return Math.max(n, p.covered); }, 0);
+      var choices = cached.plans.filter(function (p) { return p.covered === maxCovered; });
+      choices.sort(function (a, b) { return a.cost - b.cost; });
+      refs.qualityRange.disabled = choices.length < 2;
+      renderSplit(choices[Math.round(qualityStep / 100 * (choices.length - 1))] || null);
+      lastRenderKey = renderKey;
+      return;
+    }
     var picked = pickPlan(cached.plans, settings.budget);
     selected = picked.selected;
     next = picked.next;
@@ -1434,7 +1499,9 @@
   parseScenarioHash();
 
   window.PFScenarioHash = function () {
-    return SCENARIO_PREFIX + encodeURIComponent(JSON.stringify(scenarioSettings()));
+    var scenario = scenarioSettings();
+    if (preview) scenario.previewQuality = qualityStep;
+    return SCENARIO_PREFIX + encodeURIComponent(JSON.stringify(scenario));
   };
 
   window.PFPlanner = function (snapshot, options) {

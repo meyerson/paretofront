@@ -6,7 +6,7 @@
 <title>ParetoFront — workload planner for subscriptions you already pay for</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
 <link rel="stylesheet" href="./styles.css?v=mix">
-<link rel="stylesheet" href="./planner.css?v=mix">
+<link rel="stylesheet" href="./planner.css?v=preview">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
 <body>
@@ -48,8 +48,8 @@
       <p class="muted">Loading subscription catalog…</p>
     </div>
 
-    <details class="horizon-details">
-      <summary>Amortization horizon</summary>
+    <details class="horizon-details" id="budgetHorizon" hidden>
+      <summary>Subscription cost period</summary>
       <div class="horizon-body">
         <fieldset class="horizon-fieldset">
           <legend class="visually-hidden">Amortization horizon</legend>
@@ -249,10 +249,10 @@
 </footer>
 
 <script src="./core.js?v=planner"></script>
-<script src="./capacity.js"></script>
+<script src="./capacity.js?v=preview"></script>
 <script src="./allocator.js"></script>
 <script src="./plan-charts.js"></script>
-<script src="./planner.js?v=mix"></script>
+<script src="./planner.js?v=preview"></script>
 <script src="./app.js?v=mix"></script>
 </body>
 </html>

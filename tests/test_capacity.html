@@ -302,6 +302,26 @@
     var openaiSubs = [{ provider: 'openai', plan: 'pro-200', weekly_allowance_usd: 140 }];
     var openaiOpts = { horizon: 'week', as_of: AS_OF, subscriptions: openaiSubs };
 
+    var unknownOpts = { horizon: 'week', as_of: AS_OF, subscriptions: [{provider:'openai', plan:'pro-200'}] };
+    var preview = runCapacity('unknown quota preview', unknownOpts, settingsWith({listPreview:true}));
+    var goPreview = runCapacity('Go preview', goOpts, settingsWith({listPreview:true}));
+    check('preview compares both providers at measured AA prices', preview && goPreview &&
+      preview.models.length && goPreview.models.length && preview.models.concat(goPreview.models).every(function (row) {
+        var model = snapshot.models.find(function (m) { return m.model_id === row.id; });
+        return Math.abs(row.cost - model.aa_cost_per_task) < COST_TOL;
+      }));
+    check('preview preserves unknown capacity', preview && preview.models.every(function (row) {
+      return row.capacity === null && row.burn === 0;
+    }));
+    check('budget mode excludes unknown paid capacity', runCapacity('budget', unknownOpts, settingsWith({})).models.length === 0);
+    var blockedPreview = runCapacity('blocked preview', unknownOpts, settingsWith({
+      listPreview:true, usage:openaiUsage({used_pct:100, resets_at:RESET_5H}, {used_pct:0, resets_at:RESET_WEEK})
+    }));
+    check('known exhaustion overrides preview', blockedPreview && blockedPreview.models.length === 0);
+    var freeOpts = { horizon:'week', subscriptions:[{provider:'opencode', plan:'free'}] };
+    check('free preview allows unknown quota', runCapacity('free preview', freeOpts, settingsWith({listPreview:true})).models.length > 0);
+    check('free preview respects explicit zero', runCapacity('zero free preview', freeOpts, settingsWith({listPreview:true,freeUnits:0})).models.length === 0);
+
     var openaiBaseline = runCapacity('openai baseline', openaiOpts, settingsWith({}));
     check('openai override: rows emitted without usage readings',
       !!openaiBaseline && openaiBaseline.models.length > 0);
