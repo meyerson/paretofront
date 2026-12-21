@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-21T11:28:22Z",
+  "fetched_at": "2026-12-21T20:44:04Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -650,9 +650,9 @@
       "intelligence": 36.0,
       "aa_cost_per_task": 1.93,
       "monthly_allowances": {
-        "go": 60.0,
-        "go-plus": 180.0,
-        "go-teams": 65.0
+        "go": 15.0,
+        "go-plus": 60.0,
+        "go-teams": 20.0
       },
       "release_date": "2026-12-01",
       "context_tokens": 1000000,
