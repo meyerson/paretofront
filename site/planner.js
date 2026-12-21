@@ -50,7 +50,7 @@
   var refs = {};
   var snapshotToken = 0;
   var lastSnapshot = null;
-  var lastOptions = null;
+  var lastOptions = {};
   var lastOptionsKey = '';
   var cached = {
     capacityKey: '',
@@ -340,35 +340,28 @@
     var titleId = 'pf-planner-title';
 
     // Header
-    var header = el('div', 'pf-header');
-    header.appendChild(el('p', 'pf-eyebrow', 'Planner'));
-    var heading = el('h2', 'pf-title', 'Plan your workload');
+    var heading = el('h2', 'pf-visually-hidden', 'Work distribution');
     heading.id = titleId;
-    header.appendChild(heading);
+    root.appendChild(heading);
     var assistantCue = el('a', 'pf-assistant-cue');
     assistantCue.href = '#api';
-    assistantCue.appendChild(el('strong', null, 'Ask your assistant: '));
-    assistantCue.appendChild(document.createTextNode('“Use ParetoFront to plan this job within $1 over 8 hours.”'));
+    assistantCue.appendChild(el('strong', null, 'Working with an assistant?'));
+    assistantCue.appendChild(document.createTextNode('Describe the job. Your assistant can estimate the mix and plan it with ParetoFront.'));
     var cueArrow = el('span', 'pf-cue-arrow', '→');
     cueArrow.setAttribute('aria-hidden', 'true');
     assistantCue.appendChild(cueArrow);
-    header.appendChild(assistantCue);
     var meta = el('div', 'pf-meta');
     refs.scenarioChip = el('span', 'pf-chip pf-chip-scenario', 'Scenario • no usage imported');
-    refs.bundleChip = el('span', 'pf-chip pf-chip-soft', 'Subscription bundle from the controls below');
+    refs.bundleChip = el('span', 'pf-chip pf-chip-soft');
     refs.horizonChip = el('span', 'pf-chip pf-chip-soft', 'Horizon: week');
-    meta.appendChild(refs.scenarioChip);
     meta.appendChild(refs.bundleChip);
     meta.appendChild(refs.horizonChip);
-    header.appendChild(meta);
-    refs.openaiLink = el('a', 'pf-hint', 'OpenAI scores are available. Set a weekly allowance to budget OpenAI tasks →');
+    refs.openaiLink = el('a', 'pf-hint', 'Include ChatGPT in this split → Set a weekly allowance');
     refs.openaiLink.href = '#weekly-openai';
     refs.openaiLink.addEventListener('click', function () {
       document.getElementById('advanced-openai').open = true;
       document.getElementById('weekly-openai').focus();
     });
-    header.appendChild(refs.openaiLink);
-    root.appendChild(header);
 
     refs.scenarioWarning = el('div', 'pf-scenario-warning', scenarioLinkError);
     refs.scenarioWarning.hidden = !scenarioLinkError;
@@ -390,9 +383,24 @@
     // ---- Controls card ----
     var controls = el('section', 'pf-card pf-controls');
     controls.setAttribute('aria-labelledby', 'pf-controls-heading');
-    var controlsHeading = el('h3', 'pf-card-title', 'Your workload');
+    var controlsHeading = el('h3', 'pf-card-title', 'Work mix');
     controlsHeading.id = 'pf-controls-heading';
     controls.appendChild(controlsHeading);
+    refs.mix = [];
+    ['Routine', 'Moderate', 'Complex'].forEach(function (label, i) {
+      var field = el('label', 'pf-mix pf-task-' + DIFFICULTIES[i].key);
+      field.appendChild(el('span', null, label));
+      var slider = document.createElement('input');
+      slider.id = 'pf-mix-' + i;
+      slider.type = 'range';
+      slider.min = '0';
+      slider.setAttribute('aria-label', label + ' work');
+      field.appendChild(slider);
+      var value = el('strong');
+      field.appendChild(value);
+      controls.appendChild(field);
+      refs.mix.push({ slider: slider, value: value });
+    });
 
     var taskFieldset = el('fieldset', 'pf-fieldset');
     var taskLegend = el('legend', 'pf-legend', 'Tasks before the deadline');
@@ -421,7 +429,6 @@
     });
     refs.totalTasks = el('p', 'pf-total', '');
     taskFieldset.appendChild(refs.totalTasks);
-    controls.appendChild(taskFieldset);
 
     // Budget
     var budgetBlock = el('div', 'pf-block');
@@ -446,10 +453,7 @@
     refs.budgetNumber.className = 'pf-input pf-budget-input';
     budgetRow.appendChild(refs.budgetNumber);
     budgetBlock.appendChild(budgetRow);
-    budgetBlock.appendChild(el('p', 'pf-hint', 'Amortized cost cap — not extra cash.'));
-    refs.budgetStatus = el('p', 'pf-budget-status', '');
-    refs.budgetStatus.setAttribute('role', 'status');
-    budgetBlock.appendChild(refs.budgetStatus);
+    budgetBlock.appendChild(el('p', 'pf-hint', 'Part of your subscription, not an extra charge.'));
     controls.appendChild(budgetBlock);
 
     // Deadline
@@ -476,13 +480,14 @@
       refs.hourPresets.push(btn);
     });
     deadlineBlock.appendChild(presets);
-    controls.appendChild(deadlineBlock);
 
     // Advanced
     var advanced = el('details', 'pf-advanced');
-    var summary = el('summary', null, 'Advanced assumptions');
+    var summary = el('summary', null, 'Adjust sample, time & quota');
     advanced.appendChild(summary);
     var advBody = el('div', 'pf-advanced-body');
+    advBody.appendChild(taskFieldset);
+    advBody.appendChild(deadlineBlock);
 
     var floorsFieldset = el('fieldset', 'pf-fieldset');
     floorsFieldset.appendChild(el('legend', 'pf-legend', 'Quality floors (AA Index)'));
@@ -565,12 +570,35 @@
     var resultCard = el('section', 'pf-card pf-result-card');
     resultCard.setAttribute('aria-labelledby', 'pf-result-heading');
     var resultHead = el('div', 'pf-result-head');
-    var resultHeading = el('h3', 'pf-card-title', 'Selected allocation');
+    var resultHeading = el('h3', 'pf-card-title', 'Where your work goes');
     resultHeading.id = 'pf-result-heading';
     resultHead.appendChild(resultHeading);
     refs.planStatus = el('span', 'pf-status-pill', 'Waiting for subscriptions');
-    resultHead.appendChild(refs.planStatus);
+    resultHead.appendChild(refs.scenarioChip);
     resultCard.appendChild(resultHead);
+    refs.split = el('div', 'pf-split');
+    refs.split.setAttribute('aria-live', 'polite');
+    resultCard.appendChild(refs.split);
+    resultCard.appendChild(refs.openaiLink);
+    refs.freeLink = el('a', 'pf-hint', 'Free quota unknown → Set a sample limit');
+    refs.freeLink.href = '#pf-free-units';
+    refs.freeLink.addEventListener('click', function () { advanced.open = true; });
+    resultCard.appendChild(refs.freeLink);
+    var frontierLink = el('a', 'pf-frontier-link', 'See this split on the model frontier ↓');
+    frontierLink.href = '#chartSection';
+    resultCard.appendChild(frontierLink);
+    refs.frontierLink = frontierLink;
+    summaryCol.appendChild(resultCard);
+    layout.appendChild(summaryCol);
+    root.appendChild(layout);
+    root.appendChild(assistantCue);
+
+    var details = el('details', 'pf-breakdown');
+    details.appendChild(el('summary', null, 'Explore the allocation, costs & assumptions'));
+    root.appendChild(details);
+    resultCard = el('section', 'pf-card');
+    resultCard.appendChild(refs.planStatus);
+    resultCard.appendChild(meta);
 
     refs.verdict = el('p', 'pf-verdict', 'Tell the planner your workload — the best plan inside your amortized budget will appear here.');
     refs.verdict.setAttribute('aria-live', 'polite');
@@ -628,7 +656,7 @@
     });
     refs.nextSummary = el('p', 'pf-next-summary', '');
     resultCard.appendChild(refs.nextSummary);
-    summaryCol.appendChild(resultCard);
+    details.appendChild(resultCard);
 
     // ---- Allocation table card ----
     var tableCard = el('section', 'pf-card pf-table-card');
@@ -655,7 +683,7 @@
     table.appendChild(thead);
     refs.tableBody = document.createElement('tbody');
     var placeholderRow = document.createElement('tr');
-    var placeholderCell = el('td', 'pf-empty-cell', 'No allocation yet — pick subscriptions below and the planner will fill this in.');
+    var placeholderCell = el('td', 'pf-empty-cell', 'Select a subscription to see the allocation.');
     placeholderCell.colSpan = 6;
     placeholderRow.appendChild(placeholderCell);
     refs.tableBody.appendChild(placeholderRow);
@@ -664,10 +692,7 @@
     tableCard.appendChild(tableScroll);
     refs.unassignedNote = el('p', 'pf-unassigned-note', '');
     tableCard.appendChild(refs.unassignedNote);
-    summaryCol.appendChild(tableCard);
-
-    layout.appendChild(summaryCol);
-    root.appendChild(layout);
+    details.appendChild(tableCard);
 
     // ---- Chart card (one full-width host for PFCharts) ----
     var chartCard = el('section', 'pf-card pf-chart-card');
@@ -680,7 +705,11 @@
     refs.chartHost = el('div', 'pf-chart-host', 'Chart loading…');
     refs.chartHost.setAttribute('aria-label', 'Interactive planner frontier chart');
     chartCard.appendChild(refs.chartHost);
-    root.appendChild(chartCard);
+    details.appendChild(chartCard);
+    refs.details = details;
+    details.addEventListener('toggle', function () {
+      if (details.open && cached.plans) callCharts(cached.plans, pickPlan(cached.plans, settings.budget).selected);
+    });
 
     // ---- Insights row ----
     var insights = el('div', 'pf-insights');
@@ -722,7 +751,7 @@
     assumptionsCard.appendChild(refs.notesList);
     insights.appendChild(assumptionsCard);
 
-    root.appendChild(insights);
+    details.appendChild(insights);
     root.setAttribute('aria-labelledby', titleId);
 
     bindEvents();
@@ -837,6 +866,24 @@
   }
 
   function bindEvents() {
+    refs.mix.forEach(function (field, i) {
+      var start;
+      field.slider.addEventListener('input', function () {
+        if (!start) start = settings.counts.slice();
+        var first = (i + 1) % 3, second = (i + 2) % 3;
+        var other = start[first] + start[second];
+        var total = start[i] + other || 12;
+        var value = Number(field.slider.value);
+        var rest = total - value;
+        var ratio = other ? start[first] / other : 0.5;
+        settings.counts[i] = value;
+        settings.counts[first] = clamp(Math.round(rest * ratio), Math.max(0, rest - 20), 20);
+        settings.counts[second] = rest - settings.counts[first];
+        refs.countInputs.forEach(function (input, index) { input.value = settings.counts[index]; });
+        render();
+      });
+      field.slider.addEventListener('change', function () { start = null; });
+    });
     refs.countInputs.forEach(function (input, i) {
       input.addEventListener('input', function () { syncCount(i, input, false); render(); });
       input.addEventListener('change', function () { syncCount(i, input, true); render(); });
@@ -885,6 +932,14 @@
     if (!refs.root) return;
     var total = settings.counts[0] + settings.counts[1] + settings.counts[2];
     refs.totalTasks.textContent = total + (total === 1 ? ' task' : ' tasks') + ' in total';
+    var percentages = splitPercentages(settings.counts);
+    refs.mix.forEach(function (field, i) {
+      field.slider.min = Math.max(0, total - 40);
+      field.slider.max = Math.min(20, total || 12);
+      field.slider.value = settings.counts[i];
+      field.value.textContent = percentages[i] + '%';
+      field.slider.setAttribute('aria-valuetext', field.value.textContent);
+    });
     refs.hourPresets.forEach(function (btn) {
       btn.setAttribute('aria-pressed', String(finite(btn.dataset.hours) === settings.hours));
     });
@@ -899,19 +954,19 @@
       refs.usageStatus.classList.remove('pf-status-error');
     }
     refs.scenarioChip.textContent = settings.usage
-      ? 'Local usage snapshot • pasted only'
-      : 'Scenario • no usage imported';
+      ? 'Imported quota'
+      : 'Sample · fresh quota';
     refs.scenarioChip.classList.toggle('pf-chip-usage', !!settings.usage);
     var bundle = bundleLabel(lastOptions);
     refs.openaiLink.hidden = !(lastOptions.subscriptions || []).some(function (sub) {
       return sub.provider === 'openai' && sub.plan !== 'free' && !sub.weekly_allowance_usd;
     });
-    refs.bundleChip.textContent = bundle ? 'Bundle: ' + bundle : 'Subscription bundle comes from the controls below';
+    refs.freeLink.hidden = settings.freeUnits !== null || !(lastOptions.subscriptions || []).some(function (sub) {
+      return sub.plan === 'free';
+    });
+    refs.bundleChip.textContent = bundle ? 'Bundle: ' + bundle : 'No subscriptions';
     var horizon = horizonLabel(lastOptions);
     refs.horizonChip.textContent = horizon ? 'Horizon: ' + horizon : 'Horizon: week';
-    var budget = settings.budget;
-    refs.budgetStatus.textContent = 'Budget: ' + fmtMoney(budget) + ' amortized' +
-      (cached.plans && cached.plans.length ? ' — the selected plan stays at or under this line.' : '.');
   }
 
   // ---------- dynamic rendering ----------
@@ -925,7 +980,7 @@
       return {
         summary: 'Top plan reached — no pricier nondominated plan exists for these inputs.',
         detail: 'This is the highest nondominated plan for the current workload, floors, deadline and quotas. ' +
-          'To go further, lower a quality floor, lengthen the deadline, or change the subscription bundle below.',
+          'To go further, lengthen the deadline or change your subscriptions.',
         cost: null
       };
     }
@@ -1143,7 +1198,7 @@
     // Budget-vs-cash explainer
     refs.budgetExplainer.textContent =
       'This plan\u2019s ' + fmtMoney(cost) + ' is amortized — horizon subscription fees spread over the planned tasks — ' +
-      'against your ' + fmtMoney(settings.budget) + ' budget. Extra cash to start is $0: the subscriptions below are prepaid, ' +
+      'against your ' + fmtMoney(settings.budget) + ' budget. Extra cash to start is $0: the subscriptions are prepaid, ' +
       'marginal tasks inside their allowance cost $0 cash, and the planner buys nothing. Raise the budget only to let the ' +
       'accounting (amortized) cost of work climb toward pricier or scarcer quota.';
 
@@ -1215,8 +1270,69 @@
     updateChrome();
   }
 
+  // Round cumulative shares so even thirds add up to exactly 100%.
+  function splitPercentages(counts) {
+    var total = counts.reduce(function (sum, count) { return sum + count; }, 0);
+    var running = 0, previous = 0;
+    return counts.map(function (count) {
+      running += count;
+      var end = total ? Math.round(100 * running / total) : 0;
+      var share = end - previous;
+      previous = end;
+      return share;
+    });
+  }
+
+  function renderSplit(selected) {
+    clear(refs.split);
+    var shares = {};
+    var total = settings.counts.reduce(function (sum, n) { return sum + n; }, 0);
+    var remaining = total;
+    var rows = planRows(selected).map(function (row) {
+      var count = row.counts.reduce(function (sum, n) { return sum + n; }, 0);
+      remaining -= count;
+      var model = cached.models.find(function (m) { return m.id === row.id; });
+      return { id: row.id, name: row.name || row.id, count: count, counts: row.counts, score: model.score };
+    }).sort(function (a, b) { return a.score - b.score; });
+    if (remaining) rows.push({ name: 'Unassigned', count: remaining });
+    var percents = splitPercentages(rows.map(function (row) { return row.count; }));
+    rows.forEach(function (row, i) {
+      var line = el('div', 'pf-share');
+      if (row.id) shares[row.id] = percents[i];
+      else line.classList.add('pf-unassigned');
+      line.appendChild(el('span', null, row.name));
+      var track = el('div', 'pf-bar-track');
+      var fill = el('div', 'pf-bar-fill');
+      fill.style.width = percents[i] + '%';
+      if (row.id) {
+        var breakdown = [];
+        row.counts.forEach(function (count, index) {
+          if (!count) return;
+          var segment = el('span', 'pf-bar-' + DIFFICULTIES[index].key);
+          segment.style.flexGrow = count;
+          fill.appendChild(segment);
+          breakdown.push(count + ' ' + refs.mix[index].slider.getAttribute('aria-label'));
+        });
+        track.title = breakdown.join(', ');
+        track.appendChild(el('span', 'pf-visually-hidden', track.title));
+      }
+      track.appendChild(fill);
+      line.appendChild(track);
+      line.appendChild(el('strong', null, percents[i] + '%'));
+      refs.split.appendChild(line);
+    });
+    var subscribed = (lastOptions.subscriptions || []).length > 0;
+    var caption = !subscribed ? 'Select a subscription above.' :
+      !total ? 'Move a slider to try a sample mix.' :
+      remaining === total ? 'No work fits. Check your allowance or increase the budget.' :
+      fmtMoney(planCost(selected)) + ' amortized · ' + total + ' sample tasks over ' + settings.hours + 'h';
+    refs.split.appendChild(el('p', 'pf-split-caption', caption));
+    refs.frontierLink.hidden = !subscribed;
+    document.dispatchEvent(new CustomEvent('pf-allocation', { detail: { shares: shares } }));
+  }
+
   function callCharts(plans, selected) {
-    if (!refs.chartHost) return;
+    if (!refs.details.open) return;
     if (typeof window.PFCharts === 'function') {
       try {
         window.PFCharts(refs.chartHost, plans, selected, cloneSettings(), onBudget);
@@ -1238,7 +1354,7 @@
       var c = finite(plan && plan.cost);
       if (c !== null && c > maxCost) maxCost = c;
     });
-    var target = niceCeil(Math.max(50, maxCost * 1.05, settings.budget));
+    var target = niceCeil(Math.max(1, maxCost, settings.budget));
     if (finite(refs.budgetRange.max) !== target) refs.budgetRange.max = String(target);
     if (refs.budgetRange.step !== '0.01') refs.budgetRange.step = '0.01';
     syncBudgetInputs();
@@ -1291,6 +1407,7 @@
     } catch (err) {
       lastRenderKey = renderKey;
       renderEmpty(err && err.message ? err.message : String(err));
+      renderSplit(null);
       callCharts([], null);
       return;
     }
@@ -1302,6 +1419,7 @@
     lastRenderKey = renderKey;
     updateSliderRange(cached.plans);
     renderDynamic(selected, next);
+    renderSplit(selected);
     callCharts(cached.plans, selected);
   }
 

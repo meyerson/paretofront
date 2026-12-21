@@ -10,6 +10,7 @@
   var OPENCODE_COLOR = '#15803d';
   var CODEX_COLOR = '#6d28d9';
   var AMBER = '#d97706';
+  var ALLOCATION_COLOR = '#2dd4bf';
   var HORIZONS = ['5h', 'week', 'month'];
   var PARAM_KEY = { 'opencode-go': 'go', 'opencode': 'opencode', 'openai': 'codex' };
   var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
@@ -27,6 +28,15 @@
   var providers = []; // catalog providers
   var weeklyTimer = null;
   var copyTimer = null;
+
+  // Workload allocation shared by the planner through the 'pf-allocation' event.
+  var allocationShares = {}; // model_id -> integer percent
+  var chartPoints = {}; // model_id -> {x, y, row, g, title} for plotted models
+  var chartOverlay = null; // <g> that holds allocation rings
+  var chartSvg = null;
+  var chartDesc = null;
+  var chartAriaBase = '';
+  var chartTooltip = null;
 
   // ---------- DOM helpers (textContent only for dynamic data) ----------
   function el(tag, className, text) {
@@ -364,20 +374,12 @@
       nameLabel.htmlFor = check.id;
       var nameSpan = el('span', 'provider-name', provider.name);
       nameLabel.appendChild(nameSpan);
-      if (provider.allowance && provider.allowance.note) {
-        var sub = el('span', 'model-sub', provider.id === 'openai'
-          ? 'Free/Go/Plus/Pro — paid weekly allowance unpublished.'
-          : (provider.id === 'opencode'
-            ? 'Free models; unpublished daily limit.'
-            : 'Per-model published allowance.'));
-        nameLabel.appendChild(sub);
-      }
       head.appendChild(check);
       head.appendChild(nameLabel);
       card.appendChild(head);
 
       var body = el('div', 'provider-body');
-      var planLabel = el('label', null, 'Plan');
+      var planLabel = el('label', 'visually-hidden', provider.name + ' plan');
       planLabel.htmlFor = 'plan-' + provider.id;
       planLabel.id = 'plan-label-' + provider.id;
       var planRow = el('div', 'plan-row');
@@ -391,12 +393,9 @@
         select.appendChild(opt);
       });
       select.value = state.plan;
-      var price = el('span', 'plan-price');
       planRow.appendChild(select);
-      planRow.appendChild(price);
       body.appendChild(planLabel);
       body.appendChild(planRow);
-      updatePrice(provider, select, price);
 
       if (provider.id === 'openai') {
         var details = el('details', 'advanced');
@@ -424,7 +423,10 @@
         details.id = 'advanced-openai';
         body.appendChild(details);
       } else if (provider.allowance && provider.allowance.note) {
-        body.appendChild(el('p', 'muted small provider-allowance-note', provider.allowance.note));
+        var allowance = el('details', 'advanced');
+        allowance.appendChild(el('summary', null, provider.id === 'opencode' ? 'Unknown free limit' : 'Usage limits'));
+        allowance.appendChild(el('p', 'muted small provider-allowance-note', provider.allowance.note));
+        body.appendChild(allowance);
       }
 
       card.appendChild(body);
@@ -435,7 +437,6 @@
         render();
       });
       select.addEventListener('change', function () {
-        updatePrice(provider, select, price);
         render();
       });
       if (provider.id === 'openai') {
@@ -448,11 +449,6 @@
       }
       updateCardState(provider);
     });
-  }
-  function updatePrice(provider, select, priceEl) {
-    var plan = null;
-    provider.plans.forEach(function (p) { if (p.id === select.value) plan = p; });
-    if (plan && priceEl) priceEl.textContent = fmtMoney(plan.monthly_usd, 0) + '/mo';
   }
   function updateCardState(provider) {
     var card = byId('card-' + provider.id);
@@ -598,9 +594,110 @@
   function diamondPoints(cx, cy, r) {
     return cx + ',' + (cy - r) + ' ' + (cx + r) + ',' + cy + ' ' + cx + ',' + (cy + r) + ' ' + (cx - r) + ',' + cy;
   }
+
+  // ---------- Workload allocation overlay ----------
+  function allocationEntries() {
+    var out = [];
+    Object.keys(chartPoints).forEach(function (modelId) {
+      var share = allocationShares[modelId];
+      if (!(share > 0)) return;
+      out.push({ modelId: modelId, share: share, point: chartPoints[modelId] });
+    });
+    out.sort(function (a, b) {
+      return (b.share - a.share) || String(a.point.row.name).localeCompare(String(b.point.row.name));
+    });
+    return out;
+  }
+  function allocationSummary(entries) {
+    return entries.map(function (entry) {
+      return entry.point.row.name + ' ' + entry.share + '%';
+    }).join(' \u00b7 ');
+  }
+  function ensureAllocationLegend() {
+    var existing = byId('allocationLegend');
+    if (existing) return existing;
+    var caption = byId('chartCaption');
+    if (!caption || !caption.parentNode) return null;
+    var legend = el('p', 'muted small allocation-legend', '');
+    legend.id = 'allocationLegend';
+    legend.hidden = true;
+    legend.style.overflowWrap = 'anywhere';
+    caption.parentNode.insertBefore(legend, caption);
+    return legend;
+  }
+  function updateAllocationLegend(entries) {
+    var legend = ensureAllocationLegend();
+    if (!legend) return;
+    if (!entries.length) {
+      legend.hidden = true;
+      legend.textContent = '';
+      return;
+    }
+    legend.textContent = 'Work split: ' + allocationSummary(entries) + '.';
+    legend.hidden = false;
+  }
+  // Repaint rings, tooltips, aria text and the legend from stored shares. Never
+  // calls render(), so planner state and Monte Carlo draws are left untouched.
+  function applyAllocation() {
+    var entries = allocationEntries();
+    if (chartOverlay) {
+      clear(chartOverlay);
+      entries.forEach(function (entry) {
+        var radius = 15 + (entry.share / 100) * 12;
+        chartOverlay.appendChild(svgEl('circle', {
+          cx: entry.point.x,
+          cy: entry.point.y,
+          r: radius.toFixed(2),
+          fill: 'none',
+          stroke: ALLOCATION_COLOR,
+          'stroke-width': 3,
+          opacity: 0.95,
+          'pointer-events': 'none',
+          'aria-hidden': 'true',
+          'data-role': 'allocation-ring',
+          'data-model-id': entry.modelId
+        }));
+      });
+    }
+    Object.keys(chartPoints).forEach(function (modelId) {
+      var point = chartPoints[modelId];
+      var label = chartTooltip ? chartTooltip(point.row) : point.row.name;
+      if (point.title) point.title.textContent = label;
+      if (point.g) point.g.setAttribute('aria-label', label);
+    });
+    if (chartSvg) {
+      var aria = chartAriaBase + (entries.length ? ' Workload split: ' + allocationSummary(entries) + '.' : '');
+      chartSvg.setAttribute('aria-label', aria);
+      if (chartDesc) chartDesc.textContent = aria;
+    }
+    updateAllocationLegend(entries);
+  }
+  function onAllocationEvent(event) {
+    var detail = event && event.detail;
+    var shares = detail && detail.shares;
+    var next = {};
+    if (shares && typeof shares === 'object') {
+      Object.keys(shares).forEach(function (modelId) {
+        var raw = Number(shares[modelId]);
+        if (!isFinite(raw)) return;
+        var pct = Math.round(raw);
+        if (pct <= 0) return;
+        next[modelId] = Math.min(100, pct);
+      });
+    }
+    allocationShares = next;
+    applyAllocation();
+  }
+  document.addEventListener('pf-allocation', onAllocationEvent);
   function renderChart(result) {
     var wrap = byId('chart');
     clear(wrap);
+    chartPoints = {};
+    chartOverlay = null;
+    chartSvg = null;
+    chartDesc = null;
+    chartAriaBase = '';
+    chartTooltip = null;
     var models = (result.models || []).filter(function (m) {
       return m && Number.isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
@@ -612,7 +709,10 @@
     byId('uncertaintyPanel').hidden = !!result.listPrice;
     byId('bandLegendLabel').parentNode.hidden = !!result.listPrice;
     byId('chartCaption').textContent = '';
-    if (!models.length) return;
+    if (!models.length) {
+      updateAllocationLegend([]);
+      return;
+    }
 
     var W = 920, H = 540;
     var margin = { top: 26, right: 30, bottom: 74, left: 70 };
@@ -716,6 +816,10 @@
     });
     var desc = svgEl('desc', null, ariaLabel);
     svg.appendChild(desc);
+    chartSvg = svg;
+    chartDesc = desc;
+    chartAriaBase = ariaLabel;
+    chartTooltip = tooltip;
 
     // Plot background + grid
     svg.appendChild(svgEl('rect', { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: '#ffffff', stroke: '#cbd5e1', 'stroke-width': 1 }));
@@ -748,6 +852,8 @@
     function tooltip(row) {
       var text = row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
         '\n' + basis + ' ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
+      var share = allocationShares[row.model_id];
+      if (share > 0) text += '\nWorkload share ' + share + '%';
       if (result.listPrice) return text;
       if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
         text += '\nP(frontier) ' + fmtProb(row.frontier_probability) +
@@ -764,6 +870,7 @@
       var color = providerColor(row.provider);
       var g = svgEl('g', {});
       var title = svgEl('title', null, tooltip(row));
+      chartPoints[row.model_id] = { x: cx, y: cy, row: row, g: g, title: title };
       g.appendChild(title);
       if (isFrontier) {
         g.appendChild(svgEl('circle', { cx: cx, cy: cy, r: 12, fill: 'none', stroke: AMBER, 'stroke-width': 2.5, opacity: 0.95 }));
@@ -911,6 +1018,9 @@
       }
     });
 
+    chartOverlay = svgEl('g', { 'pointer-events': 'none' });
+    svg.appendChild(chartOverlay);
+    applyAllocation();
     wrap.appendChild(svg);
     var caption = byId('chartCaption');
     if (caption) {

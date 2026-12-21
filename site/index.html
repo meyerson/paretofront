@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ParetoFront — workload planner for subscriptions you already pay for</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
-<link rel="stylesheet" href="./styles.css">
-<link rel="stylesheet" href="./planner.css">
+<link rel="stylesheet" href="./styles.css?v=mix">
+<link rel="stylesheet" href="./planner.css?v=mix">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
 <body>
@@ -16,11 +16,11 @@
   <div class="wrap header-inner">
     <div class="brand-block">
       <p class="brand">ParetoFront</p>
-      <p class="tagline">Match each task to a model within your budget.</p>
+      <p class="tagline">Distribute work across the plans you already pay for.</p>
     </div>
     <nav class="header-nav" aria-label="Page sections">
+      <a href="#subscriptions">Your subscriptions</a>
       <a href="#planner">Workload planner</a>
-      <a href="#subscriptions">Subscriptions</a>
       <a href="#recommendation">Model frontier</a>
       <a href="#api">API &amp; MCP</a>
       <a href="./math.html">Math</a>
@@ -29,12 +29,15 @@
 </header>
 
 <main id="main" class="wrap">
-  <!-- Workload planner -->
-  <section id="planner"></section>
-
-  <!-- Controls -->
-  <section class="card controls" id="subscriptions" aria-labelledby="controls-heading">
-    <h2 id="controls-heading" class="visually-hidden">Controls</h2>
+  <!-- Subscriptions -->
+  <section class="card controls subscriptions-card" id="subscriptions" aria-labelledby="controls-heading">
+    <div class="subs-head">
+      <h2 id="controls-heading">Your subscriptions</h2>
+      <div class="copy-block subs-share">
+        <button type="button" id="copyLinkBtn" class="btn-primary">Copy share link</button>
+        <p class="muted small" id="copyStatus" role="status" aria-live="polite"></p>
+      </div>
+    </div>
 
     <div class="error-box" id="errorBox" role="alert" hidden>
       <strong>Something went wrong.</strong>
@@ -45,32 +48,33 @@
       <p class="muted">Loading subscription catalog…</p>
     </div>
 
-    <div class="controls-row">
-      <fieldset class="horizon-fieldset">
-        <legend>Amortization horizon</legend>
-        <div class="segmented" role="radiogroup" aria-label="Horizon">
-          <label class="seg">
-            <input type="radio" name="horizon" value="5h">
-            <span>5 hours</span>
-          </label>
-          <label class="seg">
-            <input type="radio" name="horizon" value="week" checked>
-            <span>Week</span>
-          </label>
-          <label class="seg">
-            <input type="radio" name="horizon" value="month">
-            <span>Month</span>
-          </label>
-        </div>
-        <p class="muted small" id="horizonHint">Costs are spread over the allowance available in this horizon.</p>
-      </fieldset>
-
-      <div class="copy-block">
-        <button type="button" id="copyLinkBtn" class="btn-primary">Copy share link</button>
-        <p class="muted small" id="copyStatus" role="status" aria-live="polite"></p>
+    <details class="horizon-details">
+      <summary>Amortization horizon</summary>
+      <div class="horizon-body">
+        <fieldset class="horizon-fieldset">
+          <legend class="visually-hidden">Amortization horizon</legend>
+          <div class="segmented" role="radiogroup" aria-label="Horizon">
+            <label class="seg">
+              <input type="radio" name="horizon" value="5h">
+              <span>5 hours</span>
+            </label>
+            <label class="seg">
+              <input type="radio" name="horizon" value="week" checked>
+              <span>Week</span>
+            </label>
+            <label class="seg">
+              <input type="radio" name="horizon" value="month">
+              <span>Month</span>
+            </label>
+          </div>
+          <p class="muted small" id="horizonHint">Costs are spread over the allowance available in this horizon.</p>
+        </fieldset>
       </div>
-    </div>
+    </details>
   </section>
+
+  <!-- Workload planner -->
+  <section id="planner"></section>
 
   <!-- Results -->
   <div id="resultsRoot">
@@ -248,7 +252,7 @@
 <script src="./capacity.js"></script>
 <script src="./allocator.js"></script>
 <script src="./plan-charts.js"></script>
-<script src="./planner.js"></script>
-<script src="./app.js?v=planner"></script>
+<script src="./planner.js?v=mix"></script>
+<script src="./app.js?v=mix"></script>
 </body>
 </html>

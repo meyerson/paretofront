@@ -130,6 +130,11 @@ Caveats:
 
 ## Workload planner (website)
 
+Choose subscriptions to preview the model split. The routine, moderate and
+complex sliders rebalance the same sample, keeping total work fixed. Bars show
+each model’s share by difficulty; teal rings mark allocated models on the
+frontier. Open **Adjust sample, time & quota** for exact counts and overrides.
+
 Ask your assistant to **use ParetoFront to plan this job within $1 over 8 hours**.
 The skill breaks the job into pieces locally, estimates difficulty and size,
 and uses the same collector as `--usage-stats`. Only aggregate inputs go to
