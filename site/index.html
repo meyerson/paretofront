@@ -217,7 +217,8 @@
     <h3>Local MCP · remaining quota</h3>
     <p>From the <a href="https://github.com/meyerson/paretofront">repository</a>, build with <code>python3 scripts/build_worker.py</code>. Configure your assistant to launch <code>node /absolute/path/to/scripts/local_mcp.mjs</code>. It uses the local usage collector. Shared links recalculate without private quota readings.</p>
     <p>The assistant sends <code>allocate_workload</code> an anonymous dependency graph. Each step requires a difficulty tier and a list of prerequisite indices. Here, step 2 waits for steps 0 and 1:</p>
-    <pre><code>{"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}</code></pre>
+    <p>Remote calls require selected subscriptions. Local MCP can detect them automatically.</p>
+    <pre><code>{"subscriptions":[{"provider":"openai","plan":"plus"}],"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}</code></pre>
     <h3>Simulate an aggregate workload via HTTP</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/allocate -H 'content-type: application/json' -d '{"counts":[10,0,2],"hours":8}'</code></pre>
 

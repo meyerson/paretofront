@@ -93,7 +93,6 @@ const {responses} = runMcp([
     params: {
       name: 'allocate_workload',
       arguments: {
-        subscriptions,
         nodes: [{tier: 0, depends_on: []}],
         usage_state: usageState(10)
       }
@@ -119,6 +118,7 @@ check(Array.isArray(toolsList.result?.tools), 'tools/list did not return tools')
 const allocateTool = toolsList.result.tools.find(tool => tool?.name === 'allocate_workload');
 check(allocateTool, 'tools/list missing allocate_workload');
 const schema = allocateTool.inputSchema;
+check(!schema.required.includes('subscriptions'), 'Local subscriptions must be inferable');
 check(schema?.additionalProperties === false && schema.required?.includes('nodes'),
   'Local allocate_workload schema must require nodes and reject extra fields');
 check(schema.properties?.nodes && !Object.hasOwn(schema.properties, 'counts'),

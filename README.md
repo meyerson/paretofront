@@ -581,10 +581,12 @@ opencode mcp add paretofront --global -- node "$PWD/scripts/local_mcp.mjs"
 
 The skill directs the host agent to infer the graph from one request and
 dispatch ready nodes. The server validates and allocates it. No plugin is
-required. `allocate_workload` requires `nodes`, even for a single step:
+required. `allocate_workload` requires `nodes`, even for a single step.
+Remote calls must include a non-empty `subscriptions` array with an explicit
+provider and plan per entry. Local stdio can infer it from quota readings.
 
 ```json
-{"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}
+{"subscriptions":[{"provider":"openai","plan":"plus"}],"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}
 ```
 
 Each node must contain exactly `tier` (0 routine, 1 judgment, 2 reasoning)

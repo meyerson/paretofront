@@ -84,6 +84,29 @@ function subscriptionSchema() {
   };
 }
 
+const allocationSubscriptions = subscriptionSchema();
+allocationSubscriptions.description = "Selected subscriptions. Supply each provider and plan explicitly; use subscription_catalog for IDs.";
+allocationSubscriptions.minItems = 1;
+allocationSubscriptions.items.required = ["provider", "plan"];
+allocationSubscriptions.items.additionalProperties = false;
+allocationSubscriptions.items.properties.plan.minLength = 1;
+
+function validateAllocationSubscriptions(subscriptions) {
+  if (!Array.isArray(subscriptions) || !subscriptions.length) {
+    throw new Error("allocate_workload requires a non-empty subscriptions array of {provider, plan}.");
+  }
+  const fields = allocationSubscriptions.items.properties;
+  for (const sub of subscriptions) {
+    if (!isPlainObject(sub) || !fields.provider.enum.includes(sub.provider) ||
+        typeof sub.plan !== "string" || !sub.plan.trim() ||
+        Object.keys(sub).some(key => !Object.hasOwn(fields, key)) ||
+        (sub.monthly_usd !== undefined && !Number.isFinite(sub.monthly_usd)) ||
+        (sub.weekly_allowance_usd != null && !Number.isFinite(sub.weekly_allowance_usd))) {
+      throw new Error("Invalid subscription: specify provider and plan, with optional monthly_usd and weekly_allowance_usd.");
+    }
+  }
+}
+
 function uncertaintySchema() {
   return {
     type: "object",
@@ -495,7 +518,7 @@ const MCP_TOOLS = [
       "Infer a DAG locally from one request; never ask the user for a breakdown. Submit anonymous nodes, including a single node for indivisible work. Keep labels, prompts, logs and credentials local. Use local MCP for private quota. Omit budget for maximum coverage at AA list prices. Show model assignments, parallel waves, quota assumptions, frontier position and scenario_url (aggregate only). Replan unfinished nodes after each wave.",
     inputSchema: {
       type: "object",
-      required: ["nodes"],
+      required: ["nodes", "subscriptions"],
       properties: {
         nodes: {
           type: "array", minItems: 1, maxItems: 60,
@@ -543,7 +566,7 @@ const MCP_TOOLS = [
           minimum: 0,
           description: "Assumed AA units per free subscription. Unknown limits are conditional in preview and excluded in budget mode.",
         },
-        subscriptions: subscriptionSchema(),
+        subscriptions: allocationSubscriptions,
         horizon: horizonSchema(),
         usage_state: usageStateSchema,
       },
@@ -618,8 +641,9 @@ function handleMcpMessage(message) {
             data = ParetoCore.subscriptionCatalog(__SNAPSHOT__);
           } else if (name === "allocate_workload") {
             if (!isPlainObject(args) || args.nodes === undefined) {
-              throw new Error("allocate_workload requires nodes, e.g. {\"nodes\":[{\"tier\":0,\"depends_on\":[]}]}");
+              throw new Error("allocate_workload requires nodes with tier and depends_on.");
             }
+            validateAllocationSubscriptions(args.subscriptions);
             data = allocateWorkload(args);
           } else if (name === "rank_models") {
             data = ParetoCore.rankModels(__SNAPSHOT__, args);

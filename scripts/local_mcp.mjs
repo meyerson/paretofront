@@ -39,7 +39,15 @@ async function dispatch(message) {
   const response = await worker.fetch(new Request('https://paretofront.net/mcp', {
     method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(message)
   }));
-  if (response.status !== 202) return response.json();
+  if (response.status === 202) return;
+  const reply = await response.json();
+  if (message.method === 'tools/list') {
+    // Stdio fills in the bundle before invoking the strict remote contract.
+    const schema = reply.result.tools.find(tool => tool.name === 'allocate_workload').inputSchema;
+    schema.required = schema.required.filter(field => field !== 'subscriptions');
+    schema.properties.subscriptions.description = 'Omit to infer plans from local quota readings, or supply provider and plan for each subscription.';
+  }
+  return reply;
 }
 
 for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {

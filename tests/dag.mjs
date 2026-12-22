@@ -41,6 +41,12 @@ check(Array.isArray(schema.required) && schema.required.includes('nodes'),
   'MCP allocate_workload must require nodes');
 check(schema.properties?.nodes && !Object.hasOwn(schema.properties, 'counts'),
   'MCP allocate_workload must expose nodes only, not counts');
+const subscriptionSchema = schema.properties?.subscriptions;
+check(schema.required.includes('subscriptions'), 'Remote allocation must require subscriptions');
+check(subscriptionSchema?.type === 'array' && subscriptionSchema.minItems === 1,
+  'MCP allocate_workload subscriptions must contain at least one item');
+check(['provider', 'plan'].every(field => subscriptionSchema.items?.required?.includes(field)),
+  'MCP allocate_workload subscriptions must require provider and plan');
 const nodeSchema = schema.properties.nodes.items;
 check(nodeSchema?.type === 'object' && nodeSchema.additionalProperties === false,
   'MCP DAG nodes must reject extra fields');
@@ -68,10 +74,15 @@ check(same(result.dag.waves, [[2], [0, 1], [3]]), 'Wrong HTTP DAG waves');
 check(result.plan?.covered === 4, 'Plan did not cover all DAG nodes');
 check(same(result.settings?.counts, [2, 1, 1]), 'Wrong settings.counts');
 
+for (const invalid of [undefined, null, [], [{provider: 'openai'}], [{...subscriptions[0], token: 'dummy'}]]) {
+  expectToolError(await callAllocate({nodes, subscriptions: invalid}), 'Invalid subscription bundle accepted');
+}
 const mcp = toolData(await callAllocate({subscriptions, nodes}));
 check(same(mcp.dag?.waves, [[2], [0, 1], [3]]),
   'MCP did not allow forward references or return the expected waves');
 check(same(mcp.plan, result.plan), 'HTTP/MCP DAG plan mismatch');
+check(mcp.plan.rows.length > 0 && mcp.plan.rows.every(row => row.id.startsWith('openai/')),
+  'Explicitly selected OpenAI Plus must only yield OpenAI models');
 
 const blocked = await post('/api/v1/allocate', {subscriptions, floors:[0,0,100],
   nodes:[{tier:0, depends_on:[1]}, {tier:2, depends_on:[]}, {tier:0, depends_on:[]}]});

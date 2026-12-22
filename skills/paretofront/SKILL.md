@@ -47,10 +47,14 @@ sent to ParetoFront. For the raw local object, `python3 scripts/route.py
 
 Call `allocate_workload` before dispatching work. The tool requires `nodes`,
 even for one indivisible task. Every node must contain only `tier` and
-`depends_on`; use `[]` for independent work. For example:
+`depends_on`; use `[]` for independent work. The remote MCP also requires
+non-empty `subscriptions` with explicit provider and plan IDs. Use the user's
+selected plans, never guessed defaults. Only local stdio can infer omitted
+subscriptions. Example public scenario:
 
 ```json
 {
+  "subscriptions": [{"provider": "openai", "plan": "plus"}],
   "nodes": [
     {"tier": 0, "depends_on": []},
     {"tier": 1, "depends_on": []},
