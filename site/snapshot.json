@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-21T20:44:04Z",
+  "fetched_at": "2026-12-22T05:20:13Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -511,7 +511,7 @@
       "source_id": "kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "aa_slug": "kimi-k3-1-pro",
-      "aa_name": "Kimi K3.1 Pro",
+      "aa_name": "Kimi K3.1 Pro (Max)",
       "intelligence": 43.0,
       "aa_cost_per_task": 4.59,
       "monthly_allowances": {
