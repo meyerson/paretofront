@@ -48,21 +48,23 @@ def test_workload_payload_is_exact_validated_aggregate_with_defaults():
     workload = route.parse_workload_json('{"counts":[10,0,2],"units":[1,1,1]}')
     payload = route.build_allocate_payload(
         workload,
-        route.DEFAULT_WORKLOAD_BUDGET,
+        None,
         route.DEFAULT_WORKLOAD_HOURS,
         GO,
         "week",
         usage_state_sample(),
     )
-    assert list(payload) == list(route.ALLOCATE_PAYLOAD_KEYS)
+    assert list(payload) == [
+        key for key in route.ALLOCATE_PAYLOAD_KEYS if key != "budget"
+    ]
     assert set(payload) == {
-        "counts", "units", "floors", "budget", "hours",
+        "counts", "units", "floors", "hours",
         "subscriptions", "horizon", "usage_state",
     }
     assert payload["counts"] == [10, 0, 2]
     assert payload["units"] == [1, 1, 1]
     assert payload["floors"] == [32, 38, 43]
-    assert payload["budget"] == 1.00
+    assert "budget" not in payload
     assert payload["hours"] == 8.0
     assert payload["subscriptions"] == GO
     assert payload["horizon"] == "week"
@@ -192,16 +194,19 @@ def test_workload_cli_prints_only_response_json_and_posts_aggregate(monkeypatch,
     assert code == 0
     payload = captured["payload"]
     assert set(payload) == {
-        "counts", "units", "floors", "budget", "hours",
+        "counts", "units", "floors", "hours",
         "subscriptions", "horizon", "usage_state",
     }
     assert payload["floors"] == [32, 38, 43]
-    assert payload["budget"] == 1.00
+    assert "budget" not in payload
     assert payload["hours"] == 8.0
     assert "description" not in json.dumps(payload)
     printed = json.loads(capsys.readouterr().out)
     assert list(printed) == list(route.ALLOCATE_RESPONSE_KEYS)
-    assert set(printed) == {"settings", "plan", "notes", "next", "scenario_url"}
+    assert set(printed) == {
+        "settings", "plan", "notes", "next", "scenario_url",
+        "basis", "frontier", "selected_index", "conditional",
+    }
     assert "usage_state" not in printed["scenario_url"]
     assert "scene=ok" in printed["scenario_url"]
     assert "private_extra" not in printed
@@ -228,6 +233,34 @@ def test_workload_cli_applies_explicit_floors_budget_hours_horizon(monkeypatch, 
     assert payload["budget"] == 3.5
     assert payload["hours"] == 24.0
     assert payload["horizon"] == "month"
+    json.loads(capsys.readouterr().out)
+
+
+def test_workload_cli_public_skips_collector_and_omits_private_fields(monkeypatch, capsys):
+    def fail_collect():
+        raise AssertionError("public scenario must not run the collector")
+
+    monkeypatch.setattr(route, "collect_usage_state", fail_collect)
+    captured = {}
+
+    def fake_post(payload):
+        captured["payload"] = payload
+        return {key: None for key in route.ALLOCATE_RESPONSE_KEYS}
+
+    monkeypatch.setattr(route, "post_allocate", fake_post)
+    code = route.main([
+        "--workload", '{"counts":[10,0,2],"units":[1,1,1]}',
+        "--public", "--subscriptions", json.dumps(GO),
+    ])
+    assert code == 0
+    payload = captured["payload"]
+    assert set(payload) == {
+        "counts", "units", "floors", "hours",
+        "subscriptions", "horizon",
+    }
+    assert "usage_state" not in payload
+    assert "budget" not in payload
+    assert payload["subscriptions"] == GO
     json.loads(capsys.readouterr().out)
 
 
@@ -302,6 +335,32 @@ def test_route_label_inference_maps_local_rubric(label, tier, floor):
     assert profile["task_units"] > 0
 
 
+def test_route_cli_public_skips_collector_and_omits_task_and_usage(monkeypatch, capsys):
+    def fail_collect():
+        raise AssertionError("public scenario must not run the collector")
+
+    monkeypatch.setattr(route, "collect_usage_state", fail_collect)
+    captured = {}
+
+    def fake_post_route(payload):
+        captured["payload"] = payload
+        return {"recommendation": None, "feasible": []}
+
+    monkeypatch.setattr(route, "post_route", fake_post_route)
+    code = route.main([
+        "--route", "--public", "--task", "planning",
+        "--subscriptions", json.dumps(GO),
+    ])
+    assert code == 0
+    payload = captured["payload"]
+    assert "task" not in payload
+    assert "usage_state" not in payload
+    assert payload["quality_floor"] == 43
+    assert payload["task_units"] == 1.0
+    assert payload["horizon"] == "week"
+    capsys.readouterr()
+
+
 def test_route_explicit_overrides_win_over_label_inference(monkeypatch, capsys):
     monkeypatch.setattr(route, "collect_usage_state", usage_state_sample)
     captured = {}
@@ -372,11 +431,39 @@ def test_skill_documents_inference_workload_privacy_and_quota_presentation():
         "--hours",
         "8",
         "/api/v1/allocate",
-        "{counts, units, floors, budget, hours, subscriptions, horizon, usage_state}",
-        "{settings, plan, notes, next, scenario_url}",
-        "excludes private usage",
+        "allocate_workload",
+        "dag.waves",
+        "scenario_url",
+        "selected_index",
+        "excludes usage",
         "quota differences",
-        "Map rows back to the original chunks",
+        "renumber indices",
         "Never send prompt text",
     ):
         assert needle in text, f"SKILL.md is missing: {needle}"
+    example = json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
+    assert "counts" not in example
+    assert all(set(node) == {"tier", "depends_on"} for node in example["nodes"])
+
+
+def test_parse_args_defaults_budget_to_none_and_parses_public():
+    args = route.parse_args([
+        "--workload", '{"counts":[10,0,2],"units":[1,1,1]}', "--public",
+    ])
+    assert args.budget is None
+    assert args.public is True
+
+
+def test_sanitize_public_payload_removes_private_keys():
+    payload = {
+        "task": "private label",
+        "usage_state": {"version": 1},
+        "counts": [1, 0, 0],
+        "horizon": "week",
+    }
+    assert route.sanitize_public_payload(payload) == {
+        "counts": [1, 0, 0],
+        "horizon": "week",
+    }
+    assert "task" in payload
+    assert "usage_state" in payload

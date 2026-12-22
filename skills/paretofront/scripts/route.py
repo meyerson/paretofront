@@ -11,12 +11,16 @@ Stdlib only. Modes:
   --workload      Validate an inferred workload aggregate, collect
                   usage_state, POST only aggregate settings to the ParetoFront
                   allocate endpoint, and print the returned scenario JSON.
+                  If usage_state is present, the request runs against the local
+                  worker bundle (dist/worker.js) instead of the network.
   --usage-stats   Print subscription quota windows from collected usage_state.
 
 The collector is located via $PARETOFRONT_USAGE_SCRIPT, a usage_state.py
 next to this script, or ~/gits/paretofront/scripts/usage_state.py.
 Never prints tokens or secrets; task labels must stay generic and workload
-descriptions/mappings must stay local.
+descriptions/mappings must stay local. Actual remote requests never include
+usage_state or task labels; pass --public to explicitly request a public
+scenario without private usage.
 """
 
 from __future__ import annotations
@@ -40,6 +44,10 @@ DEFAULT_SUBSCRIPTIONS = [
 ]
 HTTP_TIMEOUT_SECONDS = 15
 COLLECTOR_TIMEOUT_SECONDS = 120
+LOCAL_WORKER_TIMEOUT_SECONDS = 120
+LOCAL_WORKER_ORIGIN = "https://paretofront.net"
+ROUTE_ENDPOINT_PATH = "/api/v1/route"
+ALLOCATE_ENDPOINT_PATH = "/api/v1/allocate"
 
 # Difficulty rubric shared by the skill and the local label classifier.
 TIER_ROUTINE = "routine"
@@ -53,7 +61,6 @@ TIER_FLOORS = {
 DEFAULT_WORKLOAD_COUNTS = [10, 0, 2]
 DEFAULT_WORKLOAD_UNITS = [1, 1, 1]
 DEFAULT_WORKLOAD_FLOORS = [32, 38, 43]
-DEFAULT_WORKLOAD_BUDGET = 1.00
 DEFAULT_WORKLOAD_HOURS = 8
 DEFAULT_TASK_LABEL = "code-edit"
 HORIZON_CHOICES = ("5h", "week", "month")
@@ -68,7 +75,18 @@ ALLOCATE_PAYLOAD_KEYS = (
     "horizon",
     "usage_state",
 )
-ALLOCATE_RESPONSE_KEYS = ("settings", "plan", "notes", "next", "scenario_url")
+ALLOCATE_RESPONSE_KEYS = (
+    "settings",
+    "plan",
+    "notes",
+    "next",
+    "scenario_url",
+    "basis",
+    "frontier",
+    "selected_index",
+    "conditional",
+)
+PRIVATE_PAYLOAD_KEYS = ("usage_state", "task")
 SUBSCRIPTION_KEYS = frozenset({"provider", "plan", "monthly_usd", "weekly_allowance_usd"})
 PRIVATE_SCENARIO_QUERY_KEYS = frozenset({
     "usage_state",
@@ -535,34 +553,35 @@ def build_allocate_payload(
     hours,
     subscriptions: list,
     horizon: str,
-    usage_state: dict,
+    usage_state: dict | None = None,
 ) -> dict:
     """Build the exact validated aggregate body for /api/v1/allocate."""
     settings = validate_workload_object(workload)
-    validated_budget = _require_budget(budget)
+    validated_budget = None if budget is None else _require_budget(budget)
     validated_hours = _require_hours(hours)
     if horizon not in HORIZON_CHOICES:
         raise ValueError(
             f"horizon must be one of {', '.join(HORIZON_CHOICES)}"
         )
-    if not isinstance(usage_state, dict):
+    if usage_state is not None and not isinstance(usage_state, dict):
         raise ValueError("usage_state must be an object")
     sanitized_subs = sanitize_subscriptions(subscriptions)
-    filtered_usage = filter_usage_state_to_subscriptions(
-        strip_zero_usage_entries(usage_state), sanitized_subs
-    )
     payload = {
         "counts": settings["counts"],
         "units": settings["units"],
         "floors": settings["floors"],
-        "budget": validated_budget,
         "hours": validated_hours,
         "subscriptions": sanitized_subs,
         "horizon": horizon,
-        "usage_state": filtered_usage,
     }
+    if validated_budget is not None:
+        payload["budget"] = validated_budget
+    if usage_state is not None:
+        payload["usage_state"] = filter_usage_state_to_subscriptions(
+            strip_zero_usage_entries(usage_state), sanitized_subs
+        )
     # Defend the exact outgoing shape even if dict construction changes later.
-    return {key: payload[key] for key in ALLOCATE_PAYLOAD_KEYS}
+    return {key: payload[key] for key in ALLOCATE_PAYLOAD_KEYS if key in payload}
 
 
 def sanitize_scenario_url(url):
@@ -599,13 +618,131 @@ def normalize_allocate_response(parsed: dict) -> dict:
         "notes": parsed.get("notes", []),
         "next": parsed.get("next"),
         "scenario_url": sanitize_scenario_url(parsed.get("scenario_url")),
+        "basis": parsed.get("basis"),
+        "frontier": parsed.get("frontier"),
+        "selected_index": parsed.get("selected_index"),
+        "conditional": parsed.get("conditional"),
     }
     return {key: response[key] for key in ALLOCATE_RESPONSE_KEYS}
 
 
-def post_route(payload: dict) -> dict:
-    url = os.environ.get("PARETOFRONT_ROUTE_URL") or DEFAULT_ROUTE_URL
-    body = json.dumps(payload).encode("utf-8")
+def find_worker_bundle() -> Path | None:
+    """Locate the built local worker bundle (dist/worker.js)."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "dist" / "worker.js"
+        if candidate.is_file():
+            return candidate
+    repo_path = Path.home() / "gits" / "paretofront" / "dist" / "worker.js"
+    if repo_path.is_file():
+        return repo_path
+    return None
+
+
+def require_worker_bundle() -> Path:
+    bundle = find_worker_bundle()
+    if bundle is None:
+        print(
+            "route.py: local worker bundle dist/worker.js was not found in the "
+            "repo parents or ~/gits/paretofront. It is required to evaluate "
+            "private usage_state locally; install the ParetoFront repo or pass "
+            "--public for a public scenario without private usage.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return bundle
+
+
+def payload_requires_local_worker(payload: dict) -> bool:
+    return payload.get("usage_state") is not None
+
+
+def sanitize_public_payload(payload: dict) -> dict:
+    """Remove private usage and user task content from a remote payload."""
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in PRIVATE_PAYLOAD_KEYS
+    }
+
+
+def build_local_worker_script(bundle: Path, endpoint_path: str) -> str:
+    target_url = LOCAL_WORKER_ORIGIN + endpoint_path
+    return (
+        "import worker from " + json.dumps(bundle.resolve().as_uri()) + ";\n"
+        "const chunks = [];\n"
+        "for await (const chunk of process.stdin) chunks.push(chunk);\n"
+        "const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));\n"
+        "const response = await worker.fetch(new Request("
+        + json.dumps(target_url)
+        + ", {\n"
+        "  method: 'POST',\n"
+        "  headers: {'content-type': 'application/json', "
+        "'accept': 'application/json'},\n"
+        "  body: JSON.stringify(payload)\n"
+        "}));\n"
+        "const text = await response.text();\n"
+        "if (!response.ok) {\n"
+        "  process.stderr.write(text);\n"
+        "  process.exit(1);\n"
+        "}\n"
+        "process.stdout.write(text);\n"
+    )
+
+
+def post_local_worker(endpoint_path: str, payload: dict) -> dict:
+    """Run worker.fetch in-process via node; private data never leaves local."""
+    bundle = require_worker_bundle()
+    script = build_local_worker_script(bundle, endpoint_path)
+    cmd = ["node", "--input-type=module", "-e", script]
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=LOCAL_WORKER_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        print("route.py: local worker timed out", file=sys.stderr)
+        raise SystemExit(1) from None
+    except FileNotFoundError:
+        print(
+            "route.py: node executable was not found; Node.js is required to "
+            "run the local ParetoFront worker for private usage_state. Install "
+            "Node.js or pass --public for a public scenario without private "
+            "usage.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    except OSError as exc:
+        print(
+            f"route.py: could not run local worker via node: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+    if proc.stderr.strip():
+        print(proc.stderr.strip(), file=sys.stderr)
+    if proc.returncode != 0:
+        print(
+            f"route.py: local worker exited {proc.returncode}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"route.py: local worker returned non-JSON: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if not isinstance(parsed, dict):
+        print("route.py: local worker must return a JSON object", file=sys.stderr)
+        raise SystemExit(1)
+    return parsed
+
+
+def post_remote_json(url: str, payload: dict, kind: str) -> dict:
+    public_payload = sanitize_public_payload(payload)
+    body = json.dumps(public_payload).encode("utf-8")
     request = urllib.request.Request(
         url,
         data=body,
@@ -622,21 +759,28 @@ def post_route(payload: dict) -> dict:
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         print(
-            f"route.py: route endpoint returned HTTP {exc.code}: {detail}",
+            f"route.py: {kind} endpoint returned HTTP {exc.code}: {detail}",
             file=sys.stderr,
         )
         raise SystemExit(1) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"route.py: route request to {url} failed: {exc}", file=sys.stderr)
+        print(f"route.py: {kind} request to {url} failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        print(f"route.py: route endpoint returned non-JSON: {exc}", file=sys.stderr)
+        print(
+            f"route.py: {kind} endpoint returned non-JSON: {exc}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     if not isinstance(parsed, dict):
-        print("route.py: route endpoint must return a JSON object", file=sys.stderr)
+        print(f"route.py: {kind} endpoint must return a JSON object", file=sys.stderr)
         raise SystemExit(1)
+    return parsed
+
+
+def normalize_route_response(parsed: dict) -> dict:
     # Tolerate an envelope from MCP-style wrappers.
     for key in ("result", "data"):
         if isinstance(parsed.get(key), dict) and "recommendation" in parsed[key]:
@@ -647,40 +791,21 @@ def post_route(payload: dict) -> dict:
     return parsed
 
 
+def post_route(payload: dict) -> dict:
+    if payload_requires_local_worker(payload):
+        parsed = post_local_worker(ROUTE_ENDPOINT_PATH, payload)
+        return normalize_route_response(parsed)
+    url = os.environ.get("PARETOFRONT_ROUTE_URL") or DEFAULT_ROUTE_URL
+    parsed = post_remote_json(url, payload, "route")
+    return normalize_route_response(parsed)
+
+
 def post_allocate(payload: dict) -> dict:
-    url = os.environ.get("PARETOFRONT_ALLOCATE_URL") or DEFAULT_ALLOCATE_URL
-    body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "paretofront-skill/1.0 (+https://paretofront.net/skills/)",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-            text = response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        print(
-            f"route.py: allocate endpoint returned HTTP {exc.code}: {detail}",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"route.py: allocate request to {url} failed: {exc}", file=sys.stderr)
-        raise SystemExit(1) from None
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        print(f"route.py: allocate endpoint returned non-JSON: {exc}", file=sys.stderr)
-        raise SystemExit(1) from None
-    if not isinstance(parsed, dict):
-        print("route.py: allocate endpoint must return a JSON object", file=sys.stderr)
-        raise SystemExit(1)
+    if payload_requires_local_worker(payload):
+        parsed = post_local_worker(ALLOCATE_ENDPOINT_PATH, payload)
+    else:
+        url = os.environ.get("PARETOFRONT_ALLOCATE_URL") or DEFAULT_ALLOCATE_URL
+        parsed = post_remote_json(url, payload, "allocate")
     try:
         return normalize_allocate_response(parsed)
     except ValueError as exc:
@@ -785,12 +910,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--public",
+        action="store_true",
+        help=(
+            "request a public scenario: skip the usage_state collector and omit "
+            "private usage_state and task labels from the request"
+        ),
+    )
+    parser.add_argument(
         "--quality-floor",
         type=float,
         default=None,
         help=(
             "explicit minimum model quality score; default: inferred locally "
-            "from --task (routine 35, judgment 42, reasoning 47)"
+            "from --task (routine 32, judgment 38, reasoning 43)"
         ),
     )
     parser.add_argument(
@@ -808,8 +941,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--budget",
         type=float,
-        default=DEFAULT_WORKLOAD_BUDGET,
-        help=f"amortized budget cap for --workload; default: {DEFAULT_WORKLOAD_BUDGET}",
+        default=None,
+        help=(
+            "amortized budget cap for --workload; omit for an AA list-price "
+            "preview"
+        ),
     )
     parser.add_argument(
         "--hours",
@@ -851,6 +987,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.public and (args.print_usage or args.usage_stats):
+        print(
+            "route.py: --public cannot be combined with --print-usage or "
+            "--usage-stats",
+            file=sys.stderr,
+        )
+        return 2
 
     workload = None
     route_floor = None
@@ -858,7 +1001,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.workload is not None:
         try:
             workload = parse_workload_json(args.workload)
-            _require_budget(args.budget)
+            if args.budget is not None:
+                _require_budget(args.budget)
             _require_hours(args.hours)
         except ValueError as exc:
             print(f"route.py: {exc}", file=sys.stderr)
@@ -872,7 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"route.py: {exc}", file=sys.stderr)
             return 2
 
-    usage_state = collect_usage_state()
+    usage_state = None if args.public else collect_usage_state()
     if args.print_usage:
         print(json.dumps(usage_state, indent=2))
         return 0
@@ -908,15 +1052,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     payload = {
         "horizon": args.horizon,
-        "task": args.task,
         "quality_floor": route_floor,
         "task_units": route_units,
         "subscriptions": subscriptions,
-        "usage_state": filter_usage_state_to_subscriptions(
-            strip_zero_usage_entries(usage_state), subscriptions
-        ),
         "reserve_fraction": args.reserve_fraction,
     }
+    if not args.public:
+        payload["task"] = args.task
+        payload["usage_state"] = filter_usage_state_to_subscriptions(
+            strip_zero_usage_entries(usage_state), subscriptions
+        )
     result = post_route(payload)
     print_route_result(result, args.top)
     return 0

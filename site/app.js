@@ -685,7 +685,7 @@
         next[modelId] = Math.min(100, pct);
       });
     }
-    allocationShares = next;
+    allocationShares = byId('workloadPanel').open ? next : {};
     applyAllocation();
   }
   document.addEventListener('pf-allocation', onAllocationEvent);
@@ -1115,7 +1115,7 @@
     }).sort(function (a, b) { return b.intelligence - a.intelligence; });
     var select = byId('priceBasis');
     select.options[1].disabled = !result.frontier.length;
-    select.value = !result.frontier.length ? 'list' : preferredBasis || (unpriced.length ? 'list' : 'effective');
+    select.value = !result.frontier.length ? 'list' : preferredBasis || 'list';
     var note = byId('openaiNote');
     note.hidden = !unpriced.length;
     if (unpriced.length) {
@@ -1127,6 +1127,46 @@
     return list ? window.ParetoCore.listPriceView(result) : result;
   }
 
+  function availableModels(options) {
+    var settings = window.PFQuotaSettings();
+    var panelOpen = byId('workloadPanel').open;
+    if (!panelOpen) allocationShares = {};
+    if (settings.error) throw new Error(settings.error);
+    settings.currentOnly = !panelOpen;
+    settings.listPreview = true;
+    if (settings.usage) settings.usage = window.ParetoCore.scopeUsage(settings.usage, options.subscriptions);
+    var capacity = window.PFCapacity(snapshot, options, settings);
+    var eligible = capacity.models.filter(function (row) {
+      return row.capacity === null || row.burn <= row.capacity + 1e-9;
+    });
+    var usage = settings.usage;
+    var lines = [panelOpen ? 'Within ' + settings.hours + 'h' : 'Available now'];
+    lines[0] += ' · ' + eligible.length + ' models for one AA task · ' +
+      (usage ? 'local snapshot' : 'estimated without usage data');
+    options.subscriptions.forEach(function (sub) {
+      var key = sub.provider + '/' + sub.plan;
+      var entry = usage && usage.subscriptions && (usage.subscriptions[key] ||
+        usage.subscriptions[sub.provider + ':' + sub.plan]);
+      var windows = entry && entry.windows || {};
+      var readings = [];
+      ['5h', 'week', 'month'].forEach(function (period) {
+        var item = windows[period];
+        if (!item || item.used_pct == null) return;
+        var reset = Date.parse(item.resets_at || item.resetsAt);
+        if (reset <= Date.now()) return;
+        readings.push(period + ': ' + Number((100 - item.used_pct).toFixed(1)) + '% left' +
+          (isFinite(reset) ? ' (resets ' + new Date(reset).toLocaleString() + ')' : ''));
+      });
+      var rows = eligible.filter(function (row) { return row.pool === sub.provider + ':' + sub.plan; });
+      var status = !rows.length ? 'no eligible models' :
+        rows[0].capacity === null ? 'task capacity unknown' :
+        readings.length && entry.source === 'provider' && entry.coverage === 'complete' ? 'provider reading' : 'estimated capacity';
+      lines.push(key + ' · ' + readings.concat(status).join(' · '));
+    });
+    byId('quotaSummary').textContent = lines.join('\n');
+    return new Set(eligible.map(function (row) { return row.id; }));
+  }
+
   function render() {
     if (!snapshot || !catalog) return;
     var loading = byId('loadingText');
@@ -1134,13 +1174,16 @@
     syncUrl();
 
     var collected = collectSubscriptions();
+    byId('quotaSummary').textContent = '';
     var options = {
       subscriptions: collected.weeklyError ? [] : collected.subscriptions,
-      horizon: selectedHorizon()
+      horizon: selectedHorizon(),
+      as_of: new Date().toISOString()
     };
     window.PFPlanner(snapshot, options);
     var empty = byId('emptyState');
     if (collected.weeklyError) {
+      hideResultsSections();
       showError(collected.weeklyError);
       return;
     }
@@ -1155,9 +1198,14 @@
 
     var result;
     try {
+      var eligible = availableModels(options);
+      if (!eligible.size) {
+        hideResultsSections();
+        return;
+      }
       result = window.ParetoCore.rankModels(snapshot, Object.assign({}, options, {
         uncertainty: selectedUncertainty()
-      }));
+      }), eligible);
     } catch (err) {
       hideResultsSections();
       showError(err && err.message ? err.message : String(err));
@@ -1190,6 +1238,10 @@
 
   // ---------- Init ----------
   function init() {
+    document.addEventListener('pf-quota', render);
+    byId('workloadPanel').addEventListener('change', function (event) {
+      if (event.target.matches('input,select')) render();
+    });
     byId('priceBasis').addEventListener('change', function () {
       preferredBasis = this.value;
       render();

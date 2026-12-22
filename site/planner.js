@@ -343,6 +343,14 @@
     var root = byId('planner');
     if (!root) return false;
     refs.root = root;
+    var panel = byId('workloadPanel');
+    if (panel) {
+      panel.open = window.location.hash.indexOf(SCENARIO_PREFIX) === 0;
+      panel.addEventListener('toggle', function () {
+        if (panel.open) render();
+        document.dispatchEvent(new CustomEvent('pf-quota'));
+      });
+    }
     root.classList.add('pf-planner');
 
     var titleId = 'pf-planner-title';
@@ -563,27 +571,26 @@
 
     var usageLabel = el('label', 'pf-field-label pf-block-label', 'Paste usage_state v1 JSON (optional)');
     usageLabel.htmlFor = 'pf-usage';
-    advBody.appendChild(usageLabel);
+    var quotaFields = byId('quotaFields') || advBody;
+    quotaFields.appendChild(usageLabel);
     refs.usageInput = document.createElement('textarea');
     refs.usageInput.id = 'pf-usage';
     refs.usageInput.rows = 5;
     refs.usageInput.spellcheck = false;
     refs.usageInput.placeholder = '{ "version": 1, "used_allowance_usd": { "...": 0 } }  — or the { "usage_state": { ... } } wrapper from scripts/usage_state.py';
     refs.usageInput.className = 'pf-textarea';
-    advBody.appendChild(refs.usageInput);
+    quotaFields.appendChild(refs.usageInput);
     var usageHint = el('p', 'pf-hint');
     usageHint.appendChild(document.createTextNode('Run '));
-    usageHint.appendChild(el('code', null, 'route.py --print-usage'));
-    usageHint.appendChild(document.createTextNode(' locally and paste its JSON here; it uses the same usage_stats collector as '));
-    usageHint.appendChild(el('code', null, '--usage-stats'));
-    usageHint.appendChild(document.createTextNode('. This page never reads your account. Pasted usage stays in memory, out of scenario links, and is never uploaded. Blank = fresh allowance.'));
-    advBody.appendChild(usageHint);
+    usageHint.appendChild(el('code', null, 'python3 scripts/usage_state.py --windows --go-usage'));
+    usageHint.appendChild(document.createTextNode(' in the ParetoFront repository and paste the JSON here. Readings stay in this tab and are omitted from shared links.'));
+    quotaFields.appendChild(usageHint);
     refs.usageStatus = el('p', 'pf-usage-status', '');
     refs.usageStatus.setAttribute('role', 'status');
-    advBody.appendChild(refs.usageStatus);
+    quotaFields.appendChild(refs.usageStatus);
     refs.usageClear = el('button', 'pf-btn pf-btn-ghost', 'Clear pasted usage');
     refs.usageClear.type = 'button';
-    advBody.appendChild(refs.usageClear);
+    quotaFields.appendChild(refs.usageClear);
 
     advanced.appendChild(advBody);
     controls.appendChild(advanced);
@@ -609,7 +616,7 @@
     refs.freeLink.href = '#pf-free-units';
     refs.freeLink.addEventListener('click', function () { advanced.open = true; });
     resultCard.appendChild(refs.freeLink);
-    var frontierLink = el('a', 'pf-frontier-link', 'See this split on the model frontier ↓');
+    var frontierLink = el('a', 'pf-frontier-link', 'See this split on the model frontier ↑');
     frontierLink.href = '#chartSection';
     resultCard.appendChild(frontierLink);
     refs.frontierLink = frontierLink;
@@ -947,13 +954,15 @@
     });
     refs.freeUnitsField.addEventListener('input', function () { syncFreeUnits(refs.freeUnitsField, false); render(); });
     refs.freeUnitsField.addEventListener('change', function () { syncFreeUnits(refs.freeUnitsField, true); render(); });
-    refs.usageInput.addEventListener('input', function () { parseUsage(refs.usageInput.value); render(); });
-    refs.usageInput.addEventListener('change', function () { parseUsage(refs.usageInput.value); render(); });
+    function refreshQuota() {
+      parseUsage(refs.usageInput.value);
+      render();
+      document.dispatchEvent(new CustomEvent('pf-quota'));
+    }
+    refs.usageInput.addEventListener('input', refreshQuota);
     refs.usageClear.addEventListener('click', function () {
       refs.usageInput.value = '';
-      settings.usage = null;
-      usageError = '';
-      render();
+      refreshQuota();
     });
     refs.nextButtons.forEach(function (btn) {
       btn.addEventListener('click', raiseToNext);
@@ -1275,6 +1284,7 @@
       : 'No allocated row currently depends on an unknown quota.';
 
     updateChrome();
+    if (byId('workloadPanel') && !byId('workloadPanel').open) return;
   }
 
   function renderEmpty(message) {
@@ -1429,6 +1439,7 @@
           throw new Error('The capacity engine (PFCapacity) is not loaded yet.');
         }
         var capacitySettings = cloneSettings();
+        if (settings.usage) capacitySettings.usage = window.ParetoCore.scopeUsage(settings.usage, lastOptions.subscriptions);
         capacitySettings.listPreview = preview;
         var capacity = window.PFCapacity(lastSnapshot, lastOptions, capacitySettings);
         if (!capacity || !Array.isArray(capacity.models)) {
@@ -1474,7 +1485,14 @@
       var choices = cached.plans.filter(function (p) { return p.covered === maxCovered; });
       choices.sort(function (a, b) { return a.cost - b.cost; });
       refs.qualityRange.disabled = choices.length < 2;
-      renderSplit(choices[Math.round(qualityStep / 100 * (choices.length - 1))] || null);
+      selected = choices[Math.round(qualityStep / 100 * (choices.length - 1))] || null;
+      renderSplit(selected);
+      if (selected && selected.covered) {
+        refs.split.appendChild(el('p', 'pf-split-caption', 'Workload frontier · point ' +
+          (cached.plans.indexOf(selected) + 1) + ' of ' + cached.plans.length +
+          ' · ' + fmtMoney(selected.cost) + ' AA list price · ' +
+          (selected.quality / selected.covered).toFixed(1) + ' mean AA score'));
+      }
       lastRenderKey = renderKey;
       return;
     }
@@ -1497,6 +1515,9 @@
 
   // ---------- public entry points ----------
   parseScenarioHash();
+  window.PFQuotaSettings = function () {
+    return {usage: settings.usage, freeUnits: settings.freeUnits, hours: settings.hours, error: usageError};
+  };
 
   window.PFScenarioHash = function () {
     var scenario = scenarioSettings();

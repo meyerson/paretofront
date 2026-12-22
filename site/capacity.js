@@ -148,7 +148,7 @@
     var subscriptions = Core.normalizeSubscriptions(snapshot, options.subscriptions);
     var horizon = Core.parseHorizon(options.horizon);
     var horizonDays = horizon.days;
-    var deadlineDays = hours !== null ? hours / 24 : horizonDays;
+    var deadlineDays = settings.currentOnly ? 0 : (hours !== null ? hours / 24 : horizonDays);
     var legacyWindowKey = (horizon.key === '5h' || horizon.key === 'week' || horizon.key === 'month')
       ? horizon.key
       : 'week';
@@ -459,7 +459,9 @@
             : null;
           var count = resetCount(knownResetMs, deadlineMs, win.days);
           var total;
-          if (count !== null) {
+          if (source === 'provider' && pct === 100 && count === null) {
+            total = 0;
+          } else if (count !== null) {
             total = Math.max(0, frac - usedFrac) + count * frac;
           } else {
             allResetsKnown = false;
@@ -523,7 +525,9 @@
           : null;
         var weekCount = resetCount(knownWeekReset, deadlineMs, 7);
         var totalDollars;
-        if (weekCount !== null) {
+        if (weekSource === 'provider' && weekPct === 100 && weekCount === null) {
+          totalDollars = 0;
+        } else if (weekCount !== null) {
           totalDollars = Math.max(0, weeklyCap - usedDollars) + weekCount * weeklyCap;
         } else {
           totalDollars = Math.max(0, weeklyCap * Math.max(1, deadlineDays / 7) - usedDollars);

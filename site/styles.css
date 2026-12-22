@@ -126,6 +126,12 @@ main.wrap { padding-bottom: 8px; }
 .subs-share #copyStatus:empty { display: none; }
 .subs-share #copyLinkBtn { padding: 7px 12px; font-size: .875rem; }
 .horizon-details { margin-top: 10px; }
+#quotaImport summary, #workloadPanel > summary { cursor: pointer; font-weight: 600; }
+#quotaFields { margin-top: 12px; }
+#quotaFields textarea { display: block; width: 100%; margin-top: 6px; }
+#quotaSummary { white-space: pre-line; }
+#quotaFields .pf-status-error { color: #b42318; }
+#quotaFields p { font-size: .9rem; }
 .subscriptions-card summary { cursor: pointer; font-size: .85rem; font-weight: 600; color: var(--muted); }
 .provider-cards {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;

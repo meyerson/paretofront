@@ -217,6 +217,12 @@
         pieces.push({ tier: tier, idx: pieces.length, units: units[tier] });
       }
     }
+    var graph = settingsInput.graph;
+    if (graph) {
+      pieces = graph.map(function (node, index) {
+        return { tier: node.tier, idx: index, units: units[node.tier], parents: node.parents };
+      });
+    }
     var pieceCount = pieces.length;
 
     function makeEmptyCounts() {
@@ -276,6 +282,9 @@
           cost: cleanNumber(totalCost),
           covered: covered,
           quality: cleanNumber(totalQuality),
+          ...(graph ? { assignments: choices.map(function (choice) {
+            return choice < 0 ? null : models[choice].id;
+          }) } : {}),
           rows: rows
         },
         cost: totalCost,
@@ -460,6 +469,11 @@
 
     function addCandidateChoices(choices) {
       var copy = choices.slice();
+      // Greedy sweeps can visit a child first. Remove the entire blocked
+      // subtree before computing coverage, quality, cost or quota burn.
+      if (graph) pieces.forEach(function (piece) {
+        if (piece.parents.some(function (parent) { return copy[parent] < 0; })) copy[piece.idx] = -1;
+      });
       var signature = copy.join(',');
       if (candidateSeen[signature]) return;
       candidateSeen[signature] = 1;
@@ -664,6 +678,10 @@
             state.tierCov, state.poolUsed, state, -1, depth + 1
           ));
 
+          if (graph && piece.parents.length) {
+            var prior = choicesFromState(state);
+            if (piece.parents.some(function (parent) { return prior[parent] < 0; })) return;
+          }
           candidates.forEach(function (modelIdx) {
             var model = models[modelIdx];
             var addedCost = model.cost * pieceUnits;

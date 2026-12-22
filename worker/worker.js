@@ -143,7 +143,7 @@ function horizonSchema() {
 }
 
 const ALLOCATE_FIELDS = new Set([
-  "counts", "units", "floors", "budget", "hours", "freeUnits",
+  "counts", "units", "floors", "budget", "previewQuality", "hours", "freeUnits",
   "subscriptions", "horizon", "usage_state",
 ]);
 const ALLOCATE_DEFAULTS = {
@@ -214,9 +214,20 @@ function validateAllocateRequest(input, snapshot, Core) {
       function (n) { return n >= 0; },
       "a finite number >= 0"
     );
-  const budget = input.budget === undefined
+  const budgetProvided = input.budget !== undefined;
+  const budget = !budgetProvided
     ? ALLOCATE_DEFAULTS.budget
     : allocateNumber(input.budget, "budget", function (n) { return n >= 0; }, "a finite number >= 0");
+  if (budgetProvided && input.previewQuality !== undefined) {
+    throw new Error("previewQuality is only valid when budget is omitted and cannot be combined with an explicit budget");
+  }
+  const previewQuality = input.previewQuality === undefined
+    ? 0
+    : allocateNumber(
+      input.previewQuality, "previewQuality",
+      function (n) { return n >= 0 && n <= 100; },
+      "a finite number between 0 and 100"
+    );
   const hours = input.hours === undefined
     ? ALLOCATE_DEFAULTS.hours
     : allocateNumber(input.hours, "hours", function (n) { return n > 0; }, "a finite number > 0");
@@ -240,8 +251,8 @@ function validateAllocateRequest(input, snapshot, Core) {
     usage = input.usage_state;
   }
   return {
-    counts, units, floors, budget, hours, freeUnits, usage,
-    options, normalizedSubscriptions, horizon,
+    counts, units, floors, budget, budgetProvided, previewQuality,
+    hours, freeUnits, usage, options, normalizedSubscriptions, horizon,
   };
 }
 
@@ -274,9 +285,60 @@ function allocateScenarioUrl(snapshot, subscriptions, horizon, publicSettings) {
     "#workload=" + encodeURIComponent(JSON.stringify(publicSettings));
 }
 
+function prepareGraph(nodes) {
+  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 60) {
+    throw new Error("nodes must contain 1–60 steps");
+  }
+  const counts = [0, 0, 0];
+  const pending = nodes.map((node, id) => {
+    if (!isPlainObject(node) || Object.keys(node).some(key => !["tier", "depends_on"].includes(key)) ||
+        ![0, 1, 2].includes(node.tier)) throw new Error(`Invalid node ${id}: provide only tier and depends_on`);
+    const parents = node.depends_on;
+    if (!Array.isArray(parents) || parents.length >= nodes.length ||
+        parents.some(parent => !Number.isInteger(parent) || parent < 0 || parent >= nodes.length || parent === id) ||
+        new Set(parents).size !== parents.length) throw new Error(`Invalid depends_on at node ${id}: use unique indices of other nodes or []`);
+    if (++counts[node.tier] > 20) throw new Error(`At most 20 nodes allowed in tier ${node.tier}`);
+    return {id, tier: node.tier, depends_on: parents};
+  });
+  const graph = [], waves = [], position = new Map();
+  while (graph.length < nodes.length) {
+    const ready = pending.filter(node => !position.has(node.id) &&
+      node.depends_on.every(parent => position.has(parent)));
+    if (!ready.length) throw new Error("Dependency cycle in nodes");
+    waves.push(ready.map(node => node.id));
+    // Match the aggregate allocator's hard-first order within each wave.
+    ready.sort((a, b) => b.tier - a.tier);
+    for (const node of ready) {
+      position.set(node.id, graph.length);
+      graph.push({...node, parents: node.depends_on.map(parent => position.get(parent))});
+    }
+  }
+  return {counts, graph, waves};
+}
+
+function assignedGraph(work, plan) {
+  const nodes = [];
+  work.graph.forEach(({id, tier, depends_on}, index) => {
+    const model_id = plan.assignments[index];
+    const blocked = depends_on.some(parent => !nodes[parent].model_id);
+    nodes[id] = {id, tier, depends_on, model_id,
+      status: model_id ? "planned" : blocked ? "blocked" : "unassigned"};
+  });
+  const waves = work.waves.map(wave => wave.filter(id => nodes[id].model_id)).filter(wave => wave.length);
+  return {nodes, waves};
+}
+
 function allocateWorkload(input) {
   const Core = ParetoCore;
+  let work;
+  if (input && input.nodes !== undefined) {
+    if (input.counts !== undefined) throw new Error("Provide nodes or counts, not both");
+    const {nodes, ...settings} = input;
+    work = prepareGraph(nodes);
+    input = {...settings, counts: work.counts};
+  }
   const validated = validateAllocateRequest(input, __SNAPSHOT__, Core);
+  const listPreview = !validated.budgetProvided;
   const publicSettings = {
     counts: validated.counts,
     units: validated.units,
@@ -285,34 +347,73 @@ function allocateWorkload(input) {
     hours: validated.hours,
     freeUnits: validated.freeUnits,
   };
+  if (listPreview) publicSettings.previewQuality = validated.previewQuality;
   const settings = Object.assign({}, publicSettings, { usage: validated.usage });
+  if (listPreview) settings.listPreview = true;
   const capacity = globalThis.PFCapacity(__SNAPSHOT__, validated.options, settings);
   if (!capacity || !Array.isArray(capacity.models)) {
     throw new Error("PFCapacity failed to return models");
   }
   // The allocator's budget caps its output; the frontier is budget-independent
-  // and the last affordable / next-over-budget plans are selected below.
+  // and the plan is selected from it below.
   const allocationSettings = Object.assign({}, settings);
+  if (work) allocationSettings.graph = work.graph;
   delete allocationSettings.budget;
   const plans = globalThis.PFAllocate(capacity.models, allocationSettings);
   if (!Array.isArray(plans)) {
     throw new Error("PFAllocate failed to return plans");
   }
-  let plan = { cost: 0, covered: 0, quality: 0, rows: [] };
+  const frontier = plans.map(({cost, quality, covered}) => ({cost, quality, covered}));
+  let plan = null;
   let next = null;
-  plans.forEach(function (candidate) {
-    if (!candidate || typeof candidate !== "object") return;
-    if (typeof candidate.cost !== "number" || !Number.isFinite(candidate.cost)) return;
-    if (candidate.cost <= publicSettings.budget + ALLOCATE_EPS) {
-      plan = candidate;
-    } else if (next === null) {
-      next = candidate;
+  if (listPreview) {
+    let maxCovered = 0;
+    plans.forEach(function (candidate) {
+      if (!candidate || typeof candidate !== "object") return;
+      if (typeof candidate.covered === "number" && candidate.covered > maxCovered) {
+        maxCovered = candidate.covered;
+      }
+    });
+    const choices = plans.filter(function (candidate) {
+      return candidate && typeof candidate === "object" &&
+        candidate.covered === maxCovered;
+    });
+    choices.sort(function (a, b) { return a.cost - b.cost; });
+    const choiceIndex = choices.length
+      ? Math.round(validated.previewQuality / 100 * (choices.length - 1))
+      : -1;
+    if (choiceIndex >= 0) {
+      plan = choices[choiceIndex];
+      if (choiceIndex + 1 < choices.length) next = choices[choiceIndex + 1];
     }
-  });
+  } else {
+    plan = { cost: 0, covered: 0, quality: 0, rows: [] };
+    plans.forEach(function (candidate) {
+      if (!candidate || typeof candidate !== "object") return;
+      if (typeof candidate.cost !== "number" || !Number.isFinite(candidate.cost)) return;
+      if (candidate.cost <= publicSettings.budget + ALLOCATE_EPS) {
+        plan = candidate;
+      } else if (next === null) {
+        next = candidate;
+      }
+    });
+  }
+  const selectedIndex = plan ? plans.indexOf(plan) : -1;
+  const dag = work ? assignedGraph(work, plan) : undefined;
+  // Internal assignments follow topological order, not the caller's IDs.
+  if (work) {
+    delete plan.assignments;
+    if (next) delete next.assignments;
+  }
   return {
+    basis: listPreview ? "list" : "subscription",
     settings: publicSettings,
     plan: plan,
     next: next,
+    frontier: frontier,
+    selected_index: selectedIndex >= 0 ? selectedIndex : null,
+    conditional: plan.rows.some(row => !Number.isFinite(row.capacity)),
+    dag,
     notes: Array.isArray(capacity.notes) ? capacity.notes : [],
     scenario_url: allocateScenarioUrl(
       __SNAPSHOT__,
@@ -325,7 +426,7 @@ function allocateWorkload(input) {
 
 const usageStateSchema = {
   type: "object",
-  description: "Aggregate usage_state from the local usage_stats collector. Never include credentials or logs.",
+  description: "Aggregate usage_state from the local usage MCP collector. Never include credentials, prompts, or logs.",
   properties: {
     version: { type: "integer", enum: [1] },
     subscriptions: { type: "object", description: "Provider/plan readings with quota windows" },
@@ -391,16 +492,21 @@ const MCP_TOOLS = [
   {
     name: "allocate_workload",
     description:
-      "Allocate a workload of routine/easy, judgment/medium and reasoning/hard tasks across subscription pools within an amortized budget and deadline. Infer the three counts and AA-unit sizes locally from the task description; do not ask the user for quality floors (defaults are fine). Never send raw task content, prompts, or secrets: send only aggregate counts, units, settings and optional usage_state.",
+      "Infer a DAG locally from one request; never ask the user for a breakdown. Submit anonymous nodes, including a single node for indivisible work. Keep labels, prompts, logs and credentials local. Use local MCP for private quota. Omit budget for maximum coverage at AA list prices. Show model assignments, parallel waves, quota assumptions, frontier position and scenario_url (aggregate only). Replan unfinished nodes after each wave.",
     inputSchema: {
       type: "object",
+      required: ["nodes"],
       properties: {
-        counts: {
-          type: "array",
-          items: { type: "integer", minimum: 0, maximum: 20 },
-          minItems: 3,
-          maxItems: 3,
-          description: "Task counts per difficulty [routine/easy, judgment/medium, reasoning/hard], integers 0-20 each (default [10,0,2])",
+        nodes: {
+          type: "array", minItems: 1, maxItems: 60,
+          description: "Acyclic graph. IDs are zero-based array indices. At most 20 nodes per tier.",
+          items: {
+            type: "object", required: ["tier", "depends_on"], additionalProperties: false,
+            properties: {
+              tier: {type: "integer", enum: [0, 1, 2], description: "0 routine, 1 judgment, 2 reasoning"},
+              depends_on: {type: "array", description: "Prerequisite node indices; [] for roots.", uniqueItems: true, maxItems: 59, items: {type: "integer", minimum: 0, maximum: 59}},
+            },
+          },
         },
         units: {
           type: "array",
@@ -419,7 +525,13 @@ const MCP_TOOLS = [
         budget: {
           type: "number",
           minimum: 0,
-          description: "Amortized USD budget cap (default 1)",
+          description: "Amortized USD budget cap for subscription-budget planning. Omit for an AA list-price preview without a dollar budget; when provided, previewQuality is rejected.",
+        },
+        previewQuality: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+          description: "Efficiency-to-quality slider position for list-price preview (0 = cheapest plan at best coverage, 100 = highest quality at best coverage; default 0). Only valid when budget is omitted.",
         },
         hours: {
           type: "number",
@@ -429,7 +541,7 @@ const MCP_TOOLS = [
         freeUnits: {
           type: ["number", "null"],
           minimum: 0,
-          description: "Assumed AA units available per free subscription by the deadline (default null = exclude)",
+          description: "Assumed AA units per free subscription. Unknown limits are conditional in preview and excluded in budget mode.",
         },
         subscriptions: subscriptionSchema(),
         horizon: horizonSchema(),
@@ -505,6 +617,9 @@ function handleMcpMessage(message) {
           if (name === "subscription_catalog") {
             data = ParetoCore.subscriptionCatalog(__SNAPSHOT__);
           } else if (name === "allocate_workload") {
+            if (!isPlainObject(args) || args.nodes === undefined) {
+              throw new Error("allocate_workload requires nodes, e.g. {\"nodes\":[{\"tier\":0,\"depends_on\":[]}]}");
+            }
             data = allocateWorkload(args);
           } else if (name === "rank_models") {
             data = ParetoCore.rankModels(__SNAPSHOT__, args);

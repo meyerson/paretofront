@@ -11,15 +11,22 @@ async function post(path, body, status = 200) {
   check(response.status === status, JSON.stringify(result).slice(0, 300));
   return result;
 }
+function nodesForCounts(counts) {
+  return counts.flatMap((count, tier) =>
+    Array.from({length: count}, () => ({tier, depends_on: []})));
+}
 const workload = {
   counts: [10, 0, 2], budget: 0.65, hours: 2,
   subscriptions: [{provider: 'opencode-go', plan: 'go'}]
 };
 const api = await post('/api/v1/allocate', workload);
 check(api.plan.covered > 0 && api.plan.cost <= workload.budget, 'No affordable allocation');
+const {counts, ...workloadSettings} = workload;
 const rpc = await post('/mcp', {
   jsonrpc: '2.0', id: 1, method: 'tools/call',
-  params: {name: 'allocate_workload', arguments: workload}
+  params: {name: 'allocate_workload', arguments: {
+    ...workloadSettings, nodes: nodesForCounts(counts)
+  }}
 });
 const mcp = rpc.result.structuredContent || JSON.parse(rpc.result.content[0].text);
 check(JSON.stringify(mcp.plan) === JSON.stringify(api.plan), 'HTTP/MCP mismatch');
@@ -47,3 +54,19 @@ const free = await post('/api/v1/allocate', {
 check(!free.plan.covered, 'Assumed free quota overrode provider exhaustion');
 await post('/api/v1/allocate', {...workload, counts: [-1, 0, 2]}, 400);
 console.log('Workload HTTP/MCP, quota, privacy and validation passed');
+const preview = {subscriptions: plus.subscriptions, counts: workload.counts};
+const best = await post('/api/v1/allocate', preview);
+check(api.basis === 'subscription' && best.basis === 'list' && best.conditional, 'Wrong pricing basis');
+check(best.plan.covered === 12 && best.plan.rows.every(row => row.id.startsWith('openai/')), 'Plus missing');
+const point = best.frontier[best.selected_index];
+check(['cost', 'covered', 'quality'].every(key => point[key] === best.plan[key]), 'Wrong frontier position');
+const {counts: previewCounts, ...previewSettings} = preview;
+const upgrade = await post('/mcp', {jsonrpc:'2.0', id:2, method:'tools/call',
+  params:{name:'allocate_workload', arguments:{
+    ...previewSettings, nodes:nodesForCounts(previewCounts), previewQuality:100
+  }}});
+const highest = upgrade.result.structuredContent;
+check(highest.plan.covered === 12 && highest.plan.quality >= best.plan.quality, 'Upgrade lost coverage');
+check(highest.selected_index === best.frontier.length - 1, 'Wrong upgrade');
+await post('/api/v1/allocate', {...preview, previewQuality:101}, 400);
+await post('/api/v1/allocate', {...workload, previewQuality:0}, 400);

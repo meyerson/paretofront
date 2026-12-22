@@ -5,150 +5,118 @@ description: Route a task to a model given a quality floor and remaining subscri
 
 # ParetoFront
 
-ParetoFront (https://paretofront.net) ranks models by quality versus
-remaining subscription allowance. Prefer its `route_task` MCP tool, or the
-bundled `scripts/route.py` helper (HTTP `POST https://paretofront.net/api/v1/route`).
-For multi-chunk jobs use the `allocate_workload` MCP tool, or the helper's
-`--workload` mode (HTTP `POST https://paretofront.net/api/v1/allocate`).
-Other MCP tools: `rank_models`, `plan_usage`, `subscription_catalog`.
+ParetoFront (https://paretofront.net) allocates work across subscriptions you
+already pay for. Use the local stdio MCP server for all private planning.
 
-## Workflow
+## Local stdio MCP
 
-1. **Infer the work locally; never ask the user to classify it.** Decompose
-   the user's job into chunks yourself and estimate each chunk's difficulty
-   and AA units locally using this rubric:
+Never ask the user to classify or break down work. Infer a DAG locally from
+one request, keeping a local map of node indices to tasks. Keep all prompt
+text, code, chunk descriptions, labels and mappings on the local machine.
 
-   | Difficulty | Default AA floor | Use for |
-   | --- | --- | --- |
-   | `routine` | 32 | mechanical, low-ambiguity steps (rename, format, extract, small edits) |
-   | `judgment` | 38 | some judgment or tradeoffs (review, tests, feature work, bug fixes, small design choices) |
-   | `reasoning` | 43 | open-ended reasoning (planning, architecture, diagnosis, races, security, complex debugging) |
+From the ParetoFront repository, build and run the local server (Node 18+):
 
-   AA units measure task size: `1.0` is one standard Artificial Analysis
-   task; larger or multi-step chunks take proportionally more units, tiny
-   chunks less. Estimate a representative AA-unit value for each difficulty
-   tier (`units[easy/medium/hard]`) and count chunks per tier (`counts`).
+```sh
+python3 scripts/build_worker.py
+node scripts/local_mcp.mjs
+```
 
-   Defaults are recalibrated for AA 5.1. **Never ask the user to classify chunks
-   or provide AA floors.** Make those
-   calls yourself and state your assumptions briefly. Honor explicit user
-   overrides for counts, units, floors, budget, hours, horizon, subscriptions
-   or a named model instead of overriding them.
+The local MCP auto-runs the local usage collector and infers the user's
+subscriptions from that usage state. It evaluates against the local worker and
+snapshot; private details never leave the machine. Do not send private details
+to the hosted service.
 
-   **Keep the per-piece mapping local.** Record chunk IDs/short labels, their
-   assigned tier and units only on the local machine. Never put chunk
-   descriptions, prompt text, code or the mapping in a tool flag or HTTP
-   request; send only the aggregate counts/units/floors.
+## Usage and quota (`usage_stats`)
 
-2. **Get usage_state (and keep usage-stats intact).** Prefer the bundled
-   helper:
+For remaining allowance or `usage_stats`, run from the skill directory:
 
-   ```sh
-   python3 scripts/route.py --print-usage
-   ```
+```sh
+python3 scripts/route.py --usage-stats
+```
 
-   This runs the local collector `scripts/usage_state.py` and prints only the
-   `usage_state` object. Go quota is fetched automatically: the collector's
-   `--go-usage` mode queries authoritative OpenCode Go usage from
-   `https://opencode.ai/inference/go/v1/usage` with `OPENCODE_GO_API_KEY`
-   if set, otherwise the active local OpenCode login (credential store).
-   The token is sent only to `opencode.ai`, never to ParetoFront, and
-   must never be printed.
+This prints each subscription/window's used and remaining percentage, reset
+time and source from the local collector. Provider-reported readings (OpenCode
+Go usage and Codex/ChatGPT percentages) differ from partial local estimates and
+`unknown`; report missing data as `unknown` and never invent allowances. The Go
+token is used only against `opencode.ai` and must never be printed, logged, or
+sent to ParetoFront. For the raw local object, `python3 scripts/route.py
+--print-usage` prints only `usage_state` v1 (`version`, `used_allowance_usd`,
+`subscriptions`, `windows`).
 
-   For “how much quota is left?” or `usage_stats`, run
-   `python3 scripts/route.py --usage-stats`. It prints the existing
-   subscription/window quota table. Codex supplies ChatGPT quota through its
-   signed-in app-server. Each percentage is specific to the displayed window;
-   missing provider readings are unknown.
+## Workload planning with `allocate_workload`
 
-   If the script is unavailable, ask the user for their remaining allowances
-   manually. **Never invent usage.** Missing data must be reported as
-   `unknown`, not estimated silently. A usable `usage_state` is version 1
-   (see `references/usage-state.json`): `version`, `used_allowance_usd`
-   (legacy, keyed by model), `subscriptions{provider/plan: {source, coverage,
-   observed_at, observed_usd, windows}}`, and `windows`.
+Call `allocate_workload` before dispatching work. The tool requires `nodes`,
+even for one indivisible task. Every node must contain only `tier` and
+`depends_on`; use `[]` for independent work. For example:
 
-3. **Plan a multi-chunk workload with `--workload`.** Pass only your inferred
-   aggregate JSON object with optional floors:
+```json
+{
+  "nodes": [
+    {"tier": 0, "depends_on": []},
+    {"tier": 1, "depends_on": []},
+    {"tier": 2, "depends_on": [0, 1]}
+  ],
+  "units": [1, 1, 1]
+}
+```
 
-   ```sh
-   python3 scripts/route.py --workload \
-     '{"counts":[10,0,2],"units":[1,1,1]}' \
-     --budget 1.00 --hours 8 --horizon week \
-     --subscriptions '[{"provider":"opencode-go","plan":"go"}]'
-   ```
+`depends_on` lists unique zero-based indices of other nodes. Forward references
+are allowed; cycles are rejected. Use at most 20 nodes per tier.
+Tiers are `0` routine, `1` judgment, `2`
+reasoning, with default AA floors `[32, 38, 43]`. `units` is per-tier AA units.
+Never include task text or descriptions in node or workload fields.
 
-   The object accepts only `counts` and `units` (three difficulty tiers:
-   routine, judgment, reasoning) plus an optional `floors` array; omitted
-   floors default to `[32, 38, 43]`. `--budget` defaults to `1.00` (amortized
-   USD cap, not new cash), `--hours` defaults to `8` (deadline from now) and
-   `--horizon` defaults to `week`. The helper validates every field and the
-   subscription list, rejects unknown keys, runs the current local collector,
-   filters `usage_state` to the requested subscriptions, and POSTs **only**
-   the validated aggregate
-   `{counts, units, floors, budget, hours, subscriptions, horizon, usage_state}`
-   to `https://paretofront.net/api/v1/allocate`. It prints response JSON
-   `{settings, plan, notes, next, scenario_url}`.
+There is no default budget:
 
-   The returned `scenario_url` encodes only scenario settings/workload and
-   **excludes private usage** (`usage_state` stays local and is never added to
-   the link). Do not append usage data to the link yourself.
+- **Omit `budget`** for an AA list-price preview across the subscriptions.
+  `previewQuality` is `0`–`100` (default `0`) and selects a max-coverage,
+  list-price proxy plan; it is rejected when `budget` is provided.
+- **Provide explicit `budget`** for subscription-budget planning.
 
-4. **Route a single task with `--route`.** For one short generic label, let
-   the helper infer the floor and AA units locally instead of using a fixed
-   default; explicit flags always override:
+## Presenting workload results
 
-   ```sh
-   python3 scripts/route.py --route \
-     --task planning --horizon week \
-     --subscriptions '[{"provider":"opencode-go","plan":"go"}]'
-   ```
+Map results back to your local labels and show:
 
-   `--task` is a short generic label only (e.g. `code-edit`, `review`,
-   `planning`), never prompt text. Labels are mapped locally to the rubric
-   floors (routine 32, judgment 38, reasoning 43) and a standard AA-unit
-   estimate. `--quality-floor` and `--task-units` explicitly override the
-   inferred values. The helper then POSTs to `/api/v1/route`.
+- the local labeled DAG, `dag.waves` (wave order) and each `dag.nodes[i]`'s
+  `model_id` (`null` means blocked/uncovered);
+- the selected plan rows, quota burn (row burn/capacity), `conditional`, `next`
+  upgrade and notes;
+- `frontier` entries `{cost, quality, covered}` and `selected_index` as a
+  zero-based index into `frontier` (or `null`);
+- `scenario_url`, which contains aggregate settings only and excludes usage and
+  the DAG (never append private usage, labels or DAG details yourself).
 
-   Pass only subscriptions the user actually has. Defaults from
-   `PARETOFRONT_SUBSCRIPTIONS` (JSON) apply when `--subscriptions` is omitted.
+Dispatch only ready, assigned nodes using the host's subagents. Parallelize
+independent work. Never treat a failed prerequisite as complete. After each
+wave, use results locally to revise the remaining DAG, remove successful nodes
+and their edges, renumber indices and replan with fresh quota. Stop if no work
+is ready and explain the blocker. No plugin is required.
 
-5. **Present the result transparently:**
-   - For `--route`: model; quality vs the floor; remaining allowance and its
-     source (`provider`, local estimate, or `unknown`); effective cost per
-     task; one alternative; and any `usage_warnings` or rejected reasons
-     returned. If coverage is unknown, say so.
-   - For `--workload`: summarize `settings`, the selected `plan` rows (model,
-     per-tier `counts`, cost, burn/capacity, covered vs uncovered pieces),
-     `notes`, `next`, and the `scenario_url`.
-   - **Map rows back to the original chunks locally.** Each plan row has
-     `counts` for `[routine, judgment, reasoning]`; use your local chunk
-     mapping to list which original chunks (by local ID/short name) that row
-     covers, and explicitly identify any uncovered chunks or suggested `next`
-     upgrades. Never send the descriptions or mapping to the service.
-   - **Explain quota differences.** Different subscriptions/windows show
-     different remaining quota because coverage differs: provider-reported
-     readings (e.g. Codex 5h/week percentages or authoritative Go usage) vs
-     partial local estimates vs `unknown`; Go has per-model 5h/weekly/monthly
-     caps with resets, while ChatGPT plans have unpublished dollar allowance;
-     shared pools split capacity across models; and `usage_state` was filtered
-     to the user's subscription bundle. Do not invent missing allowances; call
-     out unknown/provisional pools from `notes`.
+For an aggregate simulation only, the CLI uses `/api/v1/allocate` locally:
+`python3 scripts/route.py --workload '{"counts":[10,0,2],"units":[1,1,1]}' --hours 8`.
+Add `--budget 1.00` only for explicit subscription budgeting. `--public` skips
+private usage. Explain quota differences if the shared link gives another split.
 
-6. **Honor an explicit user model choice.** If the user names a model, use
-   it; never override silently. Flag quota/quality concerns, then comply.
+## Single-task routing
+
+For one short generic label, use the local MCP `route_task` (or
+`python3 scripts/route.py --route --task planning --horizon week`). Infer the
+floor and AA units locally from the rubric (routine 32, judgment 38, reasoning
+43; explicit overrides win). Send only a generic label such as `code-edit`,
+`review` or `planning` — never prompt text. Present the recommended model,
+quality vs floor, remaining allowance/source (`provider`, local estimate or
+`unknown`), effective cost per task, an alternative, and any warnings/rejected
+reasons.
+
+Honor an explicit user model choice without overriding it silently; flag quota
+or quality concerns, then comply. Pass only subscriptions the user actually has
+(explicit flags override inferred/`PARETOFRONT_SUBSCRIPTIONS` defaults).
 
 ## Privacy rules
 
-- **Never send prompt text, chunk descriptions, code, per-piece mappings, or
-  raw logs to ParetoFront.** For `--route` use a short generic label only;
-  for `--workload` send only the validated aggregate keys
-  `{counts, units, floors, budget, hours, subscriptions, horizon, usage_state}`
-  and reject unknown keys.
-- Never upload raw logs or tokens. `usage_state` contains only aggregates
-  (per-model USD used, per-subscription observed USD and window percentages).
-- The scenario link returned by `/api/v1/allocate` excludes private usage;
-  never embed `usage_state` or raw job details in it.
-- The Go token (`OPENCODE_GO_API_KEY` if set, otherwise the active local
-  OpenCode login from the credential store) is used only against
-  `opencode.ai` and must never be printed, logged, or sent to ParetoFront.
+- Never send prompt text, chunk descriptions, code, per-piece mappings, labels,
+  raw logs, tokens or credentials to hosted ParetoFront services.
+- Use the local stdio MCP for private inputs; minimal hosted fallback calls may
+  carry only public scenario settings without usage or labels.
+- Never embed `usage_state`, DAG nodes/labels or raw job details in
+  `scenario_url`; never invent missing usage.

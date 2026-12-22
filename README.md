@@ -44,12 +44,22 @@ over the next 5 hours / week / month?*
    floor plus rejected alternatives and why. `scripts/usage_state.py` builds
    `usage_state` from local OpenCode, Codex and Claude logs (and, optionally,
    the official OpenCode Go usage endpoint).
-7. The website, API and MCP share a workload planner (see
-   [Workload planner](#workload-planner-website)): defaults are 10 easy + 2
-   hard tasks, with editable AA Index quality floors, AA units per task, an
-   amortized budget and a deadline. It ranks an approximate frontier of
-   nondominated plans and allocates tasks across the selected subscriptions;
-   pasted `usage_state` v1 stays in browser memory only.
+7. The website is subscription-first: choose your subscriptions, optionally
+   import `usage_state` v1 locally for current quota, then read the model
+   frontier. Workload controls are collapsed under Advanced. The primary
+   assistant path is the local stdio MCP server (`scripts/local_mcp.mjs`,
+   Node 18+): build with `python3 scripts/build_worker.py`, then run
+   `node scripts/local_mcp.mjs`. The OpenCode skill uses the existing host
+   router, not a plugin, to decompose one request locally, execute DAG waves
+   in order (in parallel within each wave), and replan unfinished nodes after
+   each wave from local results. The local server auto-injects current quota
+   via the local collector and infers subscriptions. MCP `allocate_workload`
+   requires anonymous DAG `nodes`; HTTP `/api/v1/allocate` alternatively
+   accepts aggregate `counts`/`units`. There is no default budget: an omitted
+   budget uses `previewQuality` 0–100 (default 0) for the max-coverage
+   AA-list-price proxy; an explicit budget selects subscription-budget mode.
+   Private usage and task content stay on the local machine; hosted endpoints
+   are for public scenarios only.
 
 System overview:
 
@@ -64,12 +74,14 @@ flowchart LR
   CORE --> API["Worker API /api/v1/* + remote MCP"]
   SITE --> W["Cloudflare Worker: paretofront.net"]
   API --> W
-  subgraph Local["Local machine — prompts/secrets never leave it"]
+  subgraph Local["Local machine — prompts and usage details never leave it"]
     LOGS["OpenCode/Codex/Claude logs"] --> US["scripts/usage_state.py (usage_state v1)"]
     GOAPI["Go usage endpoint"] --> US
-    US --> SKILL["Skill route.py / thin router plugin"]
+    US --> MCP["scripts/local_mcp.mjs (local stdio MCP)"]
+    ROUTER["Existing host router"] -->|"one request, decomposed internally; replans remaining DAG after each wave with local results"| MCP
+    SNAP --> MCP
+    CORE --> MCP
   end
-  SKILL -->|"numbers only: usage_state, floor, units"| API
 ```
 
 Providers and plans in the catalog:
@@ -130,35 +142,47 @@ Caveats:
 
 ## Workload planner (website)
 
-Choose subscriptions to preview the model split. The routine, moderate and
-complex sliders rebalance the same sample, keeping total work fixed. Bars show
-each model’s share by difficulty; teal rings mark allocated models on the
-frontier. Use the efficiency–quality slider without entering a budget.
-Open **Advanced: budget, sample & quota** for subscription budgeting and overrides.
+The website is subscription-first: choose your subscriptions, optionally
+import remaining quota locally (paste `python3 scripts/usage_state.py --days 7`
+output under **Import remaining quota locally**; readings stay in browser
+memory), then read the model frontier. Workload controls are collapsed under
+**Advanced: simulate a workload or inspect a router plan**. The routine,
+moderate and complex sliders rebalance the same sample, keeping total work
+fixed. Bars show each model’s share by difficulty; teal rings mark allocated
+models on the frontier. Leave the budget empty (the default) to use the
+efficiency–quality slider as a max-coverage AA-list-price preview; enter an
+explicit budget for subscription-budget planning.
 
-Ask your assistant to **use ParetoFront to plan this job within $1 over 8 hours**.
-The skill breaks the job into pieces locally, estimates difficulty and size,
-and uses the same collector as `--usage-stats`. Only aggregate inputs go to
-`POST /api/v1/allocate` or the `allocate_workload` MCP tool. The returned
-scenario link reproduces the workload without private usage readings.
-To include those in the browser, paste `route.py --print-usage` output under
-advanced settings. The browser and Worker share `site/capacity.js` and
-`site/allocator.js`.
+Ask your assistant to **use ParetoFront to plan this job**. The OpenCode skill
+has the existing host router handle the single request itself: decompose it
+locally into an anonymous DAG, estimate difficulty and size, and call the local
+stdio MCP server (`scripts/local_mcp.mjs`) with the local collector. The host
+executes `dag.waves` in order, schedules nodes within a wave in parallel, maps
+`dag.nodes` model assignments back to local labels, and replans the unfinished
+DAG after each wave using actual local results and refreshed quota. No plugin
+is involved. Hosted `/api/v1/allocate` and remote MCP are for public aggregates
+only: never send private `usage_state`, task labels or prompts to hosted
+services. The returned `scenario_url` reproduces only aggregate workload
+settings and excludes both `usage_state` and the DAG. The browser and Worker
+share `site/capacity.js` and `site/allocator.js`.
 
 - **Workload defaults:** 10 easy + 2 hard tasks (0–20 per difficulty; medium
   defaults to 0). Each difficulty has an editable AA Index quality floor
   (defaults 32 / 38 / 43, recalibrated for AA 5.1 vs prior 35 / 42 / 47 —
   both Kimi K3.1 Pro and MiniMax M4 scored 47 before and 43 under 5.1) and
   editable **AA units** per task (default 1.0 = one standard Artificial
-  Analysis task). Units scale cost and quota use. The amortized budget
-  defaults to $1.00 (prior default $0.65). For metered plans, each unit
-  consumes `AA list cost / horizon allowance` of the pool and costs that
-  fraction of the horizon fee.
-- **Amortized budget, not cash:** the budget caps a plan's amortized cost —
-  the horizon subscription fee spread over planned tasks and allowance. The
-  subscriptions are prepaid, marginal tasks inside an allowance cost $0 cash,
-  and the planner never buys anything; raising the budget only lets the
-  accounting cost of work climb toward pricier or scarcer quota.
+  Analysis task). Units scale cost and quota use. There is no default dollar
+  budget: an omitted `budget` uses `previewQuality` 0–100 (default 0) for the
+  max-coverage AA-list-price proxy; an explicit `budget` selects
+  subscription-budget mode. For metered plans, each unit consumes
+  `AA list cost / horizon allowance` of the pool and costs that fraction of
+  the horizon fee.
+- **Amortized budget, not cash:** when an explicit budget is provided, it caps
+  a plan's amortized cost — the horizon subscription fee spread over planned
+  tasks and allowance. The subscriptions are prepaid, marginal tasks inside
+  an allowance cost $0 cash, and the planner never buys anything; raising the
+  budget only lets the accounting cost of work climb toward pricier or scarcer
+  quota.
 - **Deadline:** the deadline in hours limits how much subscription quota is
   available before it. Shorter deadlines shrink fast-reset (5-hour / weekly)
   windows; provider reset times before the deadline are counted, or a pro-rata
@@ -166,26 +190,29 @@ advanced settings. The browser and Worker share `site/capacity.js` and
   execution runtime and does not change the selected amortization horizon.
 - **Unknown and free quotas:** by default the website compares efficiency
   using AA list prices across providers, without requiring a dollar budget.
-  The cost–quality slider moves between plans with the best available coverage.
-  This assumes enough capacity on plans with unknown quotas, subject to known
-  exhaustion. **Subscription budget**, API and MCP allocations require
-  `weekly_allowance_usd` for paid ChatGPT. Free plans require explicit
-  `Assumed free units` for subscription budgeting. Neither fees nor percentages imply
-  a dollar quota.
+  An omitted budget in the API or MCP `allocate_workload` uses the same
+  list-price preview (`previewQuality`, default 0). The cost–quality slider
+  moves between plans with the best available coverage. This assumes enough
+  capacity on plans with unknown quotas, subject to known exhaustion.
+  **Subscription budget** mode requires `weekly_allowance_usd` for paid
+  ChatGPT. Free plans require explicit `Assumed free units` (`freeUnits`) for
+  subscription budgeting. Neither fees nor percentages imply a dollar quota.
 - **Objective and approximation:** plans respect floors, shared-pool
-  capacities and the budget. The search maximizes **coverage** first (tasks
-   assigned), then summed AA scores (once per task), then hard-tier coverage.
-   The score is a proxy, not a probability or calibrated success forecast.
-  `PFAllocate` is a bounded, deterministic beam-search + greedy heuristic for
-  an NP-hard assignment problem, so the returned plan frontier is approximate,
-  not a proof of global optimality.
+  capacities, DAG dependencies and (when given) the budget. The search
+  maximizes **coverage** first (tasks assigned), then summed AA scores (once
+  per task), then hard-tier coverage. The score is a proxy, not a probability
+  or calibrated success forecast. `PFAllocate` is a bounded, deterministic
+  beam-search + greedy heuristic for an NP-hard assignment problem, so the
+  returned plan frontier is approximate, not a proof of global optimality.
 - **Privacy:** pasted `usage_state` v1 JSON (or `{ "usage_state": ... }`) is
   parsed and kept in browser memory only. It is never written to the URL and
-  never sent over the network.
+  never sent over the network. Never send private usage or prompts to hosted
+  endpoints; quota-aware assistant routing runs locally through the local
+  stdio MCP server.
 
-The model chart defaults to AA list prices across all providers when a paid
-OpenAI allowance is unknown. Switch to Subscription cost to compare priced
-plans. The chart switch does not change the planner's amortized budget.
+The model chart defaults to AA list prices across all providers. Switch to
+Subscription cost to compare priced plans. The chart switch does not change
+the planner's budget or list-price preview.
 
 ## Uncertainty
 
@@ -274,6 +301,14 @@ writes PASS/FAIL into the DOM.
 
 Base URL: `https://paretofront.net`
 
+Hosted endpoints serve the static site and public scenarios only. **Never send
+private `usage_state`, task content or prompts to hosted endpoints.** Run
+private quota-aware calls through the local stdio MCP
+(`scripts/local_mcp.mjs`) or `scripts/route.py`; by default the helper collects
+usage locally and evaluates the local worker bundle (`dist/worker.js`)
+in-process. With `--route` or `--workload`, `--public` explicitly skips the
+collector and calls the hosted public scenario without `usage_state` or `task`.
+
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/v1/health` | Liveness check |
@@ -281,7 +316,7 @@ Base URL: `https://paretofront.net`
 | `GET /api/v1/snapshot` | The static snapshot JSON |
 | `POST /api/v1/rank` | Rank models for a subscription bundle + horizon |
 | `POST /api/v1/plan` | Rank remaining allowance after usage/planned tasks |
-| `POST /api/v1/allocate` | Assign a workload by difficulty, budget and deadline |
+| `POST /api/v1/allocate` | Assign a workload by difficulty (counts or DAG nodes), optional budget and deadline |
 | `POST /api/v1/route` | Pick the cheapest feasible model above a quality floor for one task |
 | `GET /math.html` | Math and uncertainty documentation page |
 | `POST /mcp` | Remote MCP server (tools below) |
@@ -296,9 +331,16 @@ curl -s https://paretofront.net/api/v1/allocate \
   -d '{"counts":[10,0,2],"budget":1.00,"hours":8,"subscriptions":[{"provider":"opencode-go","plan":"go"}]}'
 ```
 
-`counts` is ordered easy, medium, hard. The response contains `settings`,
-`plan`, the next upgrade (`next`), `notes` and a `scenario_url` that omits
-private usage. The skill infers the workload locally and sends aggregates.
+For HTTP, `counts` is the aggregate alternative to a DAG and is ordered easy,
+medium, hard; MCP `allocate_workload` instead requires `nodes` (see [MCP](#mcp)).
+The response contains `settings`, the selected `plan`, the next upgrade
+(`next`), `notes`, `basis` (`list` or `subscription`), `frontier` entries
+`{cost, quality, covered}`, `selected_index` (a zero-based index into
+`frontier`, or `null`), `conditional`, and `scenario_url`. DAG requests also
+return `dag.nodes` (`id`, `tier`, `depends_on`, `model_id`, `status`) and
+`dag.waves`. The scenario URL contains aggregate settings only and omits both
+private usage and the DAG. The skill infers workloads and schedules results
+locally.
 
 ### Rank
 
@@ -324,8 +366,9 @@ override the defaults in [Uncertainty](#uncertainty).
 
 ### Plan over time
 
-For a long-running agent, pass what you have already spent and what you
-intend to run over the horizon:
+For a long-running agent, pass what you intend to run over the horizon. This
+hosted example is a public scenario and therefore omits private `usage_state`
+and task labels:
 
 ```sh
 curl -s https://paretofront.net/api/v1/plan \
@@ -337,15 +380,15 @@ curl -s https://paretofront.net/api/v1/plan \
       {"provider": "opencode-go", "plan": "go-plus"},
       {"provider": "openai", "plan": "pro-200", "weekly_allowance_usd": 120}
     ],
-    "usage_state": {
-      "used_allowance_usd": {"opencode-go/deepseek-v4.1-flash": 80}
-    },
     "planned_tasks": [
-      {"label": "nightly eval", "model_id": "opencode-go/deepseek-v4.1-flash", "count": 200},
-      {"label": "long agent run", "model_id": "openai/gpt-6-1-sol", "count": 50}
+      {"model_id": "opencode-go/deepseek-v4.1-flash", "count": 200},
+      {"model_id": "openai/gpt-6-1-sol", "count": 50}
     ]
   }'
 ```
+
+For actual private usage and labels, use `plan_usage` through the local stdio
+MCP instead of the hosted endpoint.
 
 Response adds `planned_tasks` results (`ok`, `required_allowance_usd`,
 `shortfall_allowance_usd`, `remaining_allowance_after_usd`),
@@ -360,29 +403,36 @@ remaining allowance. Unknown `model_id`s in `usage_state` or
 
 ### Route one task
 
-Given a task description (echoed as a label; deterministic, no LLM call), a
+Given an optional task label (echoed only; deterministic, no LLM call), a
 minimum AA Intelligence Index (`quality_floor`), and what you have already
 used, `routeTask` estimates the task's usage and picks the cheapest model
 that (a) meets the floor and (b) still has enough remaining allowance to
-cover it:
+cover it. This hosted example is public and omits both `task` and
+`usage_state`:
 
 ```sh
 curl -s https://paretofront.net/api/v1/route \
   -H 'content-type: application/json' \
   -d '{
     "horizon": "week",
-    "task": "fix failing parser tests",
     "quality_floor": 40,
     "task_units": 1,
     "subscriptions": [
       {"provider": "opencode-go", "plan": "go"},
       {"provider": "openai", "plan": "pro-200"}
-    ],
-    "usage_state": {
-      "used_allowance_usd": {"opencode-go/deepseek-v4.1-flash": 4.2}
-    }
+    ]
   }'
 ```
+
+For a private quota-aware route with a short generic label, run locally:
+
+```sh
+python3 scripts/route.py --route --task code-edit --horizon week
+```
+
+The helper collects `usage_state` and evaluates `dist/worker.js` locally. Add
+`--public` only when deliberately requesting a hosted public scenario without
+private usage or a task label.
 
 - `task_units` (default `1`) scales the model's AA list cost per task:
   estimated usage = `aa_cost_per_task * task_units`.
@@ -407,8 +457,10 @@ curl -s https://paretofront.net/api/v1/route \
 
 ### `usage_state` v1
 
-`usage_state` is a portable object accepted by `/api/v1/plan`, `/api/v1/allocate`
-and `/api/v1/route` (MCP `plan_usage`, `allocate_workload` and `route_task`):
+`usage_state` is a portable object accepted by local evaluation of
+`/api/v1/plan`, `/api/v1/allocate` and `/api/v1/route`, and by local stdio MCP
+`plan_usage`, `allocate_workload` and `route_task`. Keep private usage local;
+hosted public-scenario calls must omit it:
 
 ```
 {
@@ -508,8 +560,9 @@ symlink the directory to `~/.config/opencode/skills/paretofront`.
 - `--print-usage` collects `usage_state` locally and prints only that object
   (no network except the automatic Go query, which uses `OPENCODE_GO_API_KEY`
   if set, otherwise the active local OpenCode credential).
-- `--route` collects `usage_state` and POSTs to `/api/v1/route`, printing a
-  compact recommendation.
+- `--route` and `--workload` evaluate a recommendation or aggregate simulation
+  with local quota and the built Worker. `--public` skips collection and sends
+  only public settings to the hosted endpoint.
 
 Collector resolution order: `$PARETOFRONT_USAGE_SCRIPT` env >
 `usage_state.py` alongside `route.py` >
@@ -517,41 +570,40 @@ Collector resolution order: `$PARETOFRONT_USAGE_SCRIPT` env >
 `$PARETOFRONT_SUBSCRIPTIONS` JSON, or `opencode-go/go` plus the detected Codex
 plan when supported. Use `route.py --usage-stats` to display provider quota.
 
-## Thin router plugin
-
-`pareto-router.ts` (in the dotfiles OpenCode package, installed to
-`~/.config/opencode/plugins/`) only routes SUBAGENT calls automatically; it
-sends a generic label like `executor task` — never prompt text — to
-`/api/v1/route`, respects an explicitly chosen model, and never rewrites
-config/model files or blocks startup on the network. It runs the collector
-with `--windows --go-usage` (the collector uses `OPENCODE_GO_API_KEY` if set,
-otherwise the active local OpenCode credential), passes `usage_state` v1
-through, and retries once without unknown models.
-Overrides: `PARETOFRONT_SUBSCRIPTIONS` (JSON) and
-`PARETOFRONT_USAGE_SCRIPT` (path).
-
 ## MCP
 
-Remote MCP endpoint: `https://paretofront.net/mcp`
-(`POST /mcp`). Tools:
+From the repository root, build the Worker and register local stdio in OpenCode:
+
+```sh
+python3 scripts/build_worker.py
+opencode mcp add paretofront --global -- node "$PWD/scripts/local_mcp.mjs"
+```
+
+The skill directs the host agent to infer the graph from one request and
+dispatch ready nodes. The server validates and allocates it. No plugin is
+required. `allocate_workload` requires `nodes`, even for a single step:
+
+```json
+{"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}
+```
+
+Each node must contain exactly `tier` (0 routine, 1 judgment, 2 reasoning)
+and `depends_on` (unique zero-based indices of prerequisites). Forward
+references are valid. Empty graphs, cycles, self-references, missing targets
+and more than 20 nodes per tier are rejected. Keep labels local. Match
+`dag.nodes` to inputs by ID and dispatch `dag.waves` only after prerequisites
+succeed. Refresh quota and renumber the remaining graph after each wave.
+
+Remote MCP `https://paretofront.net/mcp` is for public scenarios only.
+Use local stdio for private quota and task fields.
 
 | Tool | Arguments | Mirrors |
 | --- | --- | --- |
 | `subscription_catalog` | — | `GET /api/v1/catalog` |
 | `rank_models` | `subscriptions`, `horizon`, optional `uncertainty` | `POST /api/v1/rank` |
 | `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
-| `allocate_workload` | `counts`, `units`, `floors`, `budget`, `hours`, `freeUnits`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/allocate` |
+| `allocate_workload` | **`nodes`**, `units`, `floors`, `budget` or `previewQuality`, `hours`, `freeUnits`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/allocate` |
 | `route_task` | `task`, `quality_floor`, `task_units` / `task_tokens`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/route` |
-
-Example MCP client config:
-
-```json
-{
-  "mcpServers": {
-    "paretofront": {"url": "https://paretofront.net/mcp"}
-  }
-}
-```
 
 ## Deployment
 

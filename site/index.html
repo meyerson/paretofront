@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ParetoFront — workload planner for subscriptions you already pay for</title>
+<title>ParetoFront — model frontier for your subscriptions</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
-<link rel="stylesheet" href="./styles.css?v=mix">
+<link rel="stylesheet" href="./styles.css?v=quota">
 <link rel="stylesheet" href="./planner.css?v=preview">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
@@ -16,12 +16,12 @@
   <div class="wrap header-inner">
     <div class="brand-block">
       <p class="brand">ParetoFront</p>
-      <p class="tagline">Distribute work across the plans you already pay for.</p>
+      <p class="tagline">Compare model quality and cost across your remaining quota.</p>
     </div>
     <nav class="header-nav" aria-label="Page sections">
       <a href="#subscriptions">Your subscriptions</a>
-      <a href="#planner">Workload planner</a>
       <a href="#recommendation">Model frontier</a>
+      <a href="#workloadPanel">Workload simulator</a>
       <a href="#api">API &amp; MCP</a>
       <a href="./math.html">Math</a>
     </nav>
@@ -48,6 +48,11 @@
       <p class="muted">Loading subscription catalog…</p>
     </div>
 
+    <p id="quotaSummary" class="small" role="status"></p>
+    <details id="quotaImport">
+      <summary>Import remaining quota locally</summary>
+      <div id="quotaFields"></div>
+    </details>
     <details class="horizon-details" id="budgetHorizon" hidden>
       <summary>Subscription cost period</summary>
       <div class="horizon-body">
@@ -73,9 +78,6 @@
     </details>
   </section>
 
-  <!-- Workload planner -->
-  <section id="planner"></section>
-
   <!-- Results -->
   <div id="resultsRoot">
     <section aria-labelledby="recommendation-heading">
@@ -98,14 +100,12 @@
             </select>
           </label>
         </div>
-        <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to include them in subscription budgeting.</p>
-        <p class="recommendation-sentence" id="recommendationSentence"></p>
-        <div class="pick-cards" id="pickCards"></div>
+        <p class="muted small" id="recommendationSentence"></p>
       </div>
     </section>
 
     <section class="card chart-card" id="chartSection" hidden aria-labelledby="chart-heading">
-      <h2 id="chart-heading">Effective cost vs. intelligence</h2>
+      <h2 id="chart-heading" class="visually-hidden">Effective cost vs. intelligence</h2>
       <p class="muted small">Hover or focus a point for details. <a href="./math.html">How the Pareto math and uncertainty band work &rarr;</a></p>
 
       <div class="legend" aria-label="Chart legend">
@@ -150,7 +150,14 @@
       <!-- Visible anchor target for header/nav links -->
       <div id="chart" class="chart-wrap" tabindex="-1"></div>
       <p class="muted small" id="chartCaption"></p>
+      <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to include them in subscription budgeting.</p>
+      <div class="pick-cards" id="pickCards"></div>
     </section>
+
+    <details class="card" id="workloadPanel">
+      <summary>Advanced: simulate a workload or inspect a router plan</summary>
+      <section id="planner"></section>
+    </details>
 
     <section class="card" id="frontierSection" hidden aria-labelledby="frontier-heading">
       <h2 id="frontier-heading">Frontier models</h2>
@@ -206,23 +213,18 @@
   <section class="card" id="api" aria-labelledby="api-heading">
     <h2 id="api-heading">Plan with your assistant</h2>
     <p>Install the <a href="/skills/paretofront/SKILL.md">ParetoFront skill</a> or connect the MCP server below.
-      Ask your assistant to plan a job, giving it your budget and deadline. It breaks the job into pieces and estimates their difficulty and size locally.</p>
-    <p>The skill uses the same local collector as <code>usage_stats</code>. The remote planner accepts aggregate counts, sizes, subscriptions and usage readings. It doesn’t need your prompts or credentials. Shared scenario links omit private quota readings.</p>
-    <h3>Allocate a workload</h3>
-    <pre><code>curl -s https://paretofront.net/api/v1/allocate -H 'content-type: application/json' -d '{"counts":[10,0,2],"budget":1,"hours":8}'</code></pre>
+      Describe your job once. Your assistant breaks it down locally and maps each step to a model using ParetoFront’s cost and capacity estimates.</p>
+    <h3>Local MCP · remaining quota</h3>
+    <p>From the <a href="https://github.com/meyerson/paretofront">repository</a>, build with <code>python3 scripts/build_worker.py</code>. Configure your assistant to launch <code>node /absolute/path/to/scripts/local_mcp.mjs</code>. It uses the local usage collector. Shared links recalculate without private quota readings.</p>
+    <p>The assistant sends <code>allocate_workload</code> an anonymous dependency graph. Each step requires a difficulty tier and a list of prerequisite indices. Here, step 2 waits for steps 0 and 1:</p>
+    <pre><code>{"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}</code></pre>
+    <h3>Simulate an aggregate workload via HTTP</h3>
+    <pre><code>curl -s https://paretofront.net/api/v1/allocate -H 'content-type: application/json' -d '{"counts":[10,0,2],"hours":8}'</code></pre>
 
     <h3>Rank models</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/rank -H 'content-type: application/json' -d '{"horizon":"week"}'</code></pre>
 
-    <h3>Plan usage against remaining allowance</h3>
-    <pre><code>curl -s https://paretofront.net/api/v1/plan -H 'content-type: application/json' -d '{"horizon":"week","usage_state":{"used_allowance_usd":{"opencode-go/hy4-flash":7.5}},"planned_tasks":[{"model_id":"opencode-go/hy4-flash","count":100}]}'</code></pre>
-
-    <h3>Route one task: quality floor + remaining quota</h3>
-    <pre><code>curl -s https://paretofront.net/api/v1/route -H 'content-type: application/json' -d '{"horizon":"week","task":"fix failing parser tests","quality_floor":40,"task_units":1,"usage_state":{"used_allowance_usd":{}}}'</code></pre>
-    <p>Build <code>usage_state</code> from local logs with the read-only CLI:
-      <code>python3 scripts/usage_state.py --days 7 --pretty</code> (OpenCode SQLite, Codex rollouts, Claude transcripts; priced from the snapshot).</p>
-
-    <h3>Remote MCP</h3>
+    <h3>Remote MCP · public scenarios only</h3>
     <p>Point an MCP client at <code>https://paretofront.net/mcp</code>. Tools:</p>
     <ul>
       <li><code>subscription_catalog</code> — providers, plans and defaults</li>
@@ -248,11 +250,11 @@
   </div>
 </footer>
 
-<script src="./core.js?v=planner"></script>
-<script src="./capacity.js?v=preview"></script>
+<script src="./core.js?v=quota"></script>
+<script src="./capacity.js?v=quota"></script>
 <script src="./allocator.js"></script>
 <script src="./plan-charts.js"></script>
-<script src="./planner.js?v=preview"></script>
-<script src="./app.js?v=mix"></script>
+<script src="./planner.js?v=quota"></script>
+<script src="./app.js?v=quota"></script>
 </body>
 </html>

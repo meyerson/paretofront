@@ -80,7 +80,10 @@ jobs:
         run: python3 scripts/build_worker.py
 
       - name: Check workload planner before deployment
-        run: node tests/workload.mjs
+        run: |
+          node tests/workload.mjs
+          node tests/dag.mjs
+          node tests/local_mcp.mjs
 
       - name: Deploy Worker to Cloudflare
         id: deploy

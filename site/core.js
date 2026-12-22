@@ -594,9 +594,12 @@
     };
   }
 
-  function rankModels(snapshot, options) {
+  function rankModels(snapshot, options, eligibleIds) {
     options = options || {};
     var built = buildRawRows(snapshot, options);
+    if (eligibleIds) {
+      built.rows = built.rows.filter(function (row) { return eligibleIds.has(row.model_id); });
+    }
     var frontierRaw = paretoMark(built.rows, function (row) { return row.cost_raw; });
     var uncertainty = analyzeUncertainty(built.rows, options.uncertainty);
     built.rows.forEach(function (row) {
@@ -669,6 +672,33 @@
       var amount = finiteNumber(usedMap[modelId], name + '.' + modelId);
       if (amount < 0) fail('usage_state amount must be >= 0 for ' + modelId);
     });
+  }
+
+  // A collector snapshot spans accounts. Scope it before strict request
+  // validation, so changing the selection cannot borrow another plan's usage.
+  function scopeUsage(state, subscriptions) {
+    var keys = new Set(subscriptions.map(function (sub) { return sub.provider + '/' + sub.plan; }));
+    var entries = Object.keys(state.subscriptions || {});
+    var providers = new Set(subscriptions.filter(function (sub) {
+      return keys.has(sub.provider + '/' + sub.plan) && (state.subscriptions && state.subscriptions[sub.provider + '/' + sub.plan] ||
+        !entries.some(function (key) { return key.split('/')[0] === sub.provider; }));
+    }).map(function (sub) { return sub.provider; }));
+    function included(id) { return providers.has(id.split('/')[0]); }
+    function filterMap(map, keep) {
+      return Object.fromEntries(Object.entries(map).filter(function (pair) { return keep(pair[0]); }));
+    }
+    function trimWindow(win) {
+      if (!win || !win.used_allowance_usd) return win;
+      return Object.assign({}, win, {used_allowance_usd: filterMap(win.used_allowance_usd, included)});
+    }
+    var scoped = Object.assign({}, trimWindow(state));
+    if (state.subscriptions) scoped.subscriptions = filterMap(state.subscriptions, function (key) { return keys.has(key); });
+    if (state.windows) {
+      scoped.windows = {};
+      Object.keys(state.windows).forEach(function (key) { scoped.windows[key] = trimWindow(state.windows[key]); });
+    }
+    if (state.exhausted_model_ids) scoped.exhausted_model_ids = state.exhausted_model_ids.filter(included);
+    return scoped;
   }
 
   // Portable usage_state v1: group rows by subscription so usage is shared
@@ -1370,6 +1400,7 @@
   }
 
   root.ParetoCore = {
+    scopeUsage: scopeUsage,
     listPriceView: listPriceView,
     WEEKS_PER_MONTH: WEEKS_PER_MONTH,
     DAYS_PER_MONTH: DAYS_PER_MONTH,
