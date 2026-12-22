@@ -706,8 +706,6 @@
     });
     var basis = result.listPrice ? 'AA list price' : 'Effective cost';
     byId('chart-heading').textContent = basis + ' vs. intelligence';
-    byId('uncertaintyPanel').hidden = !!result.listPrice;
-    byId('bandLegendLabel').parentNode.hidden = !!result.listPrice;
     byId('chartCaption').textContent = '';
     if (!models.length) {
       updateAllocationLegend([]);
@@ -854,13 +852,13 @@
         '\n' + basis + ' ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
       var share = allocationShares[row.model_id];
       if (share > 0) text += '\nWorkload share ' + share + '%';
-      if (result.listPrice) return text;
       if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
         text += '\nP(frontier) ' + fmtProb(row.frontier_probability) +
           (uncertainty && uncertainty.assumptions
             ? ' over ' + uncertainty.assumptions.draws + ' draws (' + fmtPct(uncertainty.assumptions.band) + ' band)'
             : '');
       }
+      if (result.listPrice) return text;
       text += '\nHorizon allowance ' + fmtMoney(row.allowance_usd, 2) + ' (' + humanCap(row.binding_cap) + ')' +
         '\n' + (row.allowance_source || '');
       return text;
@@ -934,7 +932,7 @@
       svg.appendChild(bandGroup);
     }
 
-    // Non-frontier first, then staircase, then frontier points on top
+    // Keep the frontier halos above the other points.
     var frontierIds = {};
     frontier.forEach(function (row) { frontierIds[row.model_id] = true; });
     models.forEach(function (row) {
@@ -942,16 +940,6 @@
     });
 
     var frontierPts = frontier.map(function (row) { return { row: row, x: xFor(row.cost), y: yFor(row.intelligence) }; });
-    if (frontierPts.length > 1) {
-      var d = 'M ' + frontierPts[0].x.toFixed(1) + ' ' + frontierPts[0].y.toFixed(1);
-      for (var i = 1; i < frontierPts.length; i++) {
-        d += ' L ' + frontierPts[i].x.toFixed(1) + ' ' + frontierPts[i - 1].y.toFixed(1);
-        d += ' L ' + frontierPts[i].x.toFixed(1) + ' ' + frontierPts[i].y.toFixed(1);
-      }
-      svg.appendChild(svgEl('path', {
-        d: d, fill: 'none', stroke: AMBER, 'stroke-width': 2.5, 'stroke-dasharray': '6 4', 'stroke-linejoin': 'round'
-      }));
-    }
     frontier.forEach(function (row) { drawPoint(row, true); });
 
     // Frontier labels: place rightmost points first with more candidate slots and
@@ -1025,8 +1013,7 @@
     var caption = byId('chartCaption');
     if (caption) {
       var captionText = models.length + ' models \u00b7 ' + frontier.length +
-        ' on the deterministic frontier (amber halo + staircase). ' +
-        'Each step marks a higher score at a higher price.';
+        ' on the deterministic frontier (amber halos).';
       if (hasFree) {
         captionText += ' Green squares sit on the $0 free rail (OpenCode Free and ChatGPT Free); free-plan daily limits are unpublished and not modeled.';
       }

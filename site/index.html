@@ -113,19 +113,18 @@
         <span class="legend-item"><span class="swatch sw-opencode" aria-hidden="true"></span> OpenCode Free (Zen) model</span>
         <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / ChatGPT model</span>
         <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Combined frontier (halo)</span>
-        <span class="legend-item"><span class="swatch sw-stair" aria-hidden="true"></span> Frontier staircase</span>
         <span class="legend-item"><span class="swatch sw-band" aria-hidden="true"></span> <span id="bandLegendLabel">90% modeled uncertainty band</span></span>
       </div>
 
       <details class="uncertainty-panel" id="uncertaintyPanel">
         <summary>Uncertainty model &mdash; inputs for the shaded band</summary>
-        <p class="muted small">Each draw perturbs model intelligence and effective cost, refits the combined frontier, and records the best intelligence affordable at each cost. The shaded band is the pointwise quantile envelope of those draws: modeled sensitivity, not an Artificial Analysis confidence interval. <a href="./math.html">Read the math &rarr;</a></p>
+        <p class="muted small">Each draw varies model intelligence and the selected price measure, then records the best score affordable at each cost. The shaded band shows modeled sensitivity, not an Artificial Analysis confidence interval. <a href="./math.html">Read the math &rarr;</a></p>
         <div class="uncertainty-grid">
           <label class="field">AA Index &sigma; (points)
             <input type="number" id="unc-sigma-intelligence" min="0" step="0.1" inputmode="decimal" aria-label="AA Intelligence Index sigma in points">
           </label>
           <label class="field">log-cost &sigma; (ln)
-            <input type="number" id="unc-sigma-log-cost" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log effective cost">
+            <input type="number" id="unc-sigma-log-cost" min="0" step="0.05" inputmode="decimal" aria-label="Sigma of log cost">
           </label>
           <label class="field">Monte Carlo draws
             <select id="unc-draws">
@@ -251,11 +250,11 @@
   </div>
 </footer>
 
-<script src="./core.js?v=quota"></script>
+<script src="./core.js?v=band"></script>
 <script src="./capacity.js?v=quota"></script>
 <script src="./allocator.js"></script>
 <script src="./plan-charts.js"></script>
 <script src="./planner.js?v=quota"></script>
-<script src="./app.js?v=quota"></script>
+<script src="./app.js?v=band"></script>
 </body>
 </html>

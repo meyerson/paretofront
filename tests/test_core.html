@@ -94,6 +94,21 @@
   var listView = ParetoCore.listPriceView(ranked);
   check('list prices include unpriced OpenAI models', listView.summary.quality_pick.model_id === 'openai/model' &&
     listView.summary.quality_pick.cost === 2 && listView.summary.quality_pick.effectiveCost === null);
+  check('list prices include a populated uncertainty band', !!listView.uncertainty && listView.uncertainty.band.cost.length > 1 &&
+    listView.uncertainty.band.high.some(function (hi, i) { return hi > listView.uncertainty.band.low[i]; }));
+  check('list prices retain OpenAI quality pick frontier probability', listView.summary.quality_pick.model_id === 'openai/model' &&
+    listView.summary.quality_pick.frontier_probability > 0);
+  var customRanked = ParetoCore.rankModels(snapshot, {
+    horizon: 'week',
+    subscriptions: [
+      { provider: 'opencode-go', plan: 'go' },
+      { provider: 'openai', plan: 'pro-200' }
+    ],
+    uncertainty: { draws: 500, band: 0.8 }
+  });
+  var customListView = ParetoCore.listPriceView(customRanked);
+  check('list prices preserve custom uncertainty settings', customListView.uncertainty.assumptions.draws === 500 &&
+    eq(customListView.uncertainty.assumptions.band, 0.8));
   check('list prices leave the subscription frontier intact', byId['openai/model'].cost === null && !byId['openai/model'].on_frontier);
   check('rank: go weekly binding cap', byId['opencode-go/cheap'].binding_cap === 'weekly');
   check('rank: summary counts models', ranked.summary.model_count === 4);

@@ -1390,8 +1390,16 @@
     });
     function price(row) { return row.cost; }
     var frontier = paretoMark(models, price);
+    // List prices are independent of free tiers and unpublished allowances.
+    var uncertainty = analyzeUncertainty(models.map(function (row) {
+      return { model_id: row.model_id, intelligence: row.intelligence, cost_raw: row.cost };
+    }), result.uncertainty.assumptions);
+    uncertainty.method = 'Monte Carlo parametric sensitivity: Normal AA Index, log-normal AA list price';
+    models.forEach(function (row) {
+      row.frontier_probability = uncertainty.probabilities[row.model_id];
+    });
     return {
-      listPrice: true, models: models, frontier: frontier,
+      listPrice: true, models: models, frontier: frontier, uncertainty: uncertainty,
       summary: {
         cheapest: frontier[0], sweet_spot: chooseSweetSpot(frontier, price),
         quality_pick: frontier[frontier.length - 1]
