@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Math — ParetoFront</title>
 <meta name="description" content="The Pareto frontier and Monte Carlo uncertainty math behind ParetoFront: subscription fee proration, allowance caps, nondominance, and the pointwise quantile band.">
-<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./styles.css?v=latex">
+<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js"
+  integrity="sha384-KKWa9jJ1MZvssLeOoXG6FiOAZfAgmzsIIfw8BXwI9+kYm0lPCbC6yTQPBC00F1/L"
+  crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 </head>
 <body>
 <a class="skip-link" href="#math-main">Skip to math</a>
@@ -45,62 +48,99 @@
     <table class="data-table">
       <thead><tr><th scope="col">Symbol</th><th scope="col">Meaning</th></tr></thead>
       <tbody>
-        <tr><td><code>m</code></td><td>A model in the snapshot (for example <code>opencode-go/deepseek-v4.1-flash</code> or <code>openai/gpt-6-3-astra</code>).</td></tr>
-        <tr><td><code>i(m)</code></td><td>The subscription provider + plan that reaches model <code>m</code> in the selected bundle.</td></tr>
-        <tr><td><code>a<sub>m</sub></code></td><td>Artificial Analysis cost per intelligence-index task for model <code>m</code> (USD, from the snapshot).</td></tr>
-        <tr><td><code>I<sub>m</sub></code></td><td>Artificial Analysis Intelligence Index for model <code>m</code> (higher is better).</td></tr>
-        <tr><td><code>d</code></td><td>Horizon length in days.</td></tr>
-        <tr><td><code>m<sub>i</sub></code></td><td>Monthly price of subscription <code>i</code> (catalog default or the request's <code>monthly_usd</code> override).</td></tr>
-        <tr><td><code>L<sub>m</sub></code></td><td>Published monthly allowance for model <code>m</code> under the chosen OpenCode Go plan.</td></tr>
-        <tr><td><code>F<sub>i</sub>(d)</code></td><td>Subscription fee prorated to the horizon.</td></tr>
-        <tr><td><code>A<sub>i,m</sub>(d)</code></td><td>Allowance available to model <code>m</code> over the horizon.</td></tr>
-        <tr><td><code>c<sub>m</sub></code></td><td>Effective cost per AA task for model <code>m</code> over the horizon.</td></tr>
+        <tr><td>\(m\)</td><td>A model in the snapshot (for example <code>opencode-go/deepseek-v4.1-flash</code> or <code>openai/gpt-6-3-astra</code>).</td></tr>
+        <tr><td>\(i(m)\)</td><td>The subscription provider + plan that reaches model \(m\) in the selected bundle.</td></tr>
+        <tr><td>\(a_m\)</td><td>Artificial Analysis cost per intelligence-index task for model \(m\) (USD, from the snapshot).</td></tr>
+        <tr><td>\(I_m\)</td><td>Artificial Analysis Intelligence Index for model \(m\) (higher is better).</td></tr>
+        <tr><td>\(d\)</td><td>Horizon length in days.</td></tr>
+        <tr><td>\(m_i\)</td><td>Monthly price of subscription \(i\) (catalog default or the request's <code>monthly_usd</code> override).</td></tr>
+        <tr><td>\(L_m\)</td><td>Published monthly allowance for model \(m\) under the chosen OpenCode Go plan.</td></tr>
+        <tr><td>\(F_i(d)\)</td><td>Subscription fee prorated to the horizon.</td></tr>
+        <tr><td>\(A_{i,m}(d)\)</td><td>Allowance available to model \(m\) over the horizon.</td></tr>
+        <tr><td>\(c_m\)</td><td>Effective cost per AA task for model \(m\) over the horizon.</td></tr>
       </tbody>
     </table>
 
     <p>One averaging month is</p>
-    <div class="formula">D = 7 × 52/12 = 30.3333… days</div>
-    <p>Horizons are <code>5h</code> (5/24 days), <code>week</code> (7), <code>month</code> (D), or an explicit <code>{"days": N}</code>.</p>
+    <div class="formula">\[
+D = 7 \times \frac{52}{12}
+  = 30.3333\ldots\ \text{days}
+\]</div>
+    <p>Horizons are <code>5h</code> (\(\frac{5}{24}\) days), <code>week</code> (\(7\) days), <code>month</code> (\(D\)), or an explicit <code>{"days": N}</code>.</p>
 
     <h2 id="fees">2. Subscription fee and allowance</h2>
     <h3>Horizon fee</h3>
     <p>The fee is a simple time proration of the monthly price:</p>
-    <div class="formula">F<sub>i</sub>(d) = m<sub>i</sub> × d / D</div>
+    <div class="formula">\[
+F_i(d) = \frac{m_i d}{D}
+\]</div>
     <p>For example, $10/month over a week is $2.3077.</p>
 
     <h3>OpenCode Go: minimum of three scaled caps</h3>
-    <p>OpenCode publishes a per-model monthly dollar allowance <code>L<sub>m</sub></code> for each plan (<code>go</code>, <code>go-plus</code>, <code>go-teams</code>). OpenCode enforces usage over 5-hour, weekly, and monthly windows; ParetoFront scales each cap to the horizon, with at least one window per cap:</p>
-    <div class="formula">A<sub>5h</sub> = 0.20 × L<sub>m</sub> × max(1, d / (5/24))
-A<sub>wk</sub> = 0.50 × L<sub>m</sub> × max(1, d / 7)
-A<sub>mo</sub> = 1.00 × L<sub>m</sub> × max(1, d / D)
-
-A<sub>i,m</sub>(d) = min(A<sub>5h</sub>, A<sub>wk</sub>, A<sub>mo</sub>)</div>
-    <p>The cap attaining the minimum is reported as <code>binding_cap</code> (<code>5h</code>, <code>weekly</code>, or <code>monthly</code>). For a one-week horizon and <code>L<sub>m</sub> = $100</code>: <code>A<sub>5h</sub> = $672</code>, <code>A<sub>wk</sub> = $50</code>, <code>A<sub>mo</sub> = $100</code>; the <code>weekly</code> cap binds. At exactly one month (<code>d = D</code>) the monthly cap binds; for horizons shorter than 5 hours the 5-hour cap binds.</p>
+    <p>OpenCode publishes a per-model monthly dollar allowance \(L_m\) for each plan (<code>go</code>, <code>go-plus</code>, <code>go-teams</code>). OpenCode enforces usage over 5-hour, weekly, and monthly windows; ParetoFront scales each cap to the horizon, with at least one window per cap:</p>
+    <div class="formula">\[
+\begin{aligned}
+A_{5h} &amp;= 0.20 L_m
+  \max\!\left(1, \frac{d}{5/24}\right), \\
+A_{\mathrm{wk}} &amp;= 0.50 L_m
+  \max\!\left(1, \frac{d}{7}\right), \\
+A_{\mathrm{mo}} &amp;= 1.00 L_m
+  \max\!\left(1, \frac{d}{D}\right), \\[4pt]
+A_{i,m}(d) &amp;= \min(A_{5h}, A_{\mathrm{wk}}, A_{\mathrm{mo}}).
+\end{aligned}
+\]</div>
+    <p>The cap attaining the minimum is reported as <code>binding_cap</code> (<code>5h</code>, <code>weekly</code>, or <code>monthly</code>). For a one-week horizon and \(L_m = \$100\): \(A_{5h} = \$672\), \(A_{\mathrm{wk}} = \$50\), \(A_{\mathrm{mo}} = \$100\); the <code>weekly</code> cap binds. At exactly one month (\(d = D\)) the monthly cap binds; for horizons shorter than 5 hours the 5-hour cap binds.</p>
 
     <h3>OpenAI / Codex Pro: unpublished allowance</h3>
     <p>OpenAI does not publish a dollar allowance for ChatGPT / Codex paid plans. ParetoFront does not assume a 1:1 allowance; without an override the allowance is treated as unknown:</p>
-    <div class="formula">A<sub>i,m</sub>(d) = unknown (null)    (binding_cap = "unknown_allowance")</div>
-    <p>Unknown-allowance rows have <code>cost = null</code>. They are excluded from the deterministic frontier and from the uncertainty draws, band and probabilities (their <code>frontier_probability</code> is 0). If the request supplies a known weekly allowance <code>w</code> (USD/week), it is scaled by the horizon:</p>
-    <div class="formula">A<sub>i,m</sub>(d) = w × d / 7    (binding_cap = "weekly_allowance_override")</div>
-    <p>With an override, the horizon length <code>d</code> cancels in effective cost: <code>c<sub>m</sub> = (7 m<sub>i</sub> a<sub>m</sub>) / (D w)</code>.</p>
+    <div class="formula">\[
+\begin{aligned}
+A_{i,m}(d) &amp;= \text{unknown }(\mathrm{null}), \\
+\texttt{binding_cap} &amp;= \texttt{unknown_allowance}.
+\end{aligned}
+\]</div>
+    <p>Unknown-allowance rows have <code>cost = null</code> on the subscription basis. On that basis only, they are excluded from the deterministic frontier and from the uncertainty draws, band and probabilities (their <code>frontier_probability</code> is 0). If the request supplies a known weekly allowance \(w\) (USD/week), it is scaled by the horizon:</p>
+    <div class="formula">\[
+\begin{aligned}
+A_{i,m}(d) &amp;= \frac{w d}{7}, \\
+\texttt{binding_cap} &amp;= \texttt{weekly_allowance_override}.
+\end{aligned}
+\]</div>
+    <p>With an override, the horizon length \(d\) cancels in effective cost: \(c_m = \frac{7 m_i a_m}{D w}\).</p>
 
     <h2 id="effective-cost">3. Effective cost per task</h2>
     <p>For each model, spread the prorated subscription fee across the allowance available over the horizon, then multiply by the model's AA benchmark cost per task:</p>
-    <div class="formula">c<sub>m</sub> = F<sub>i</sub>(d) × a<sub>m</sub> / A<sub>i,m</sub>(d)</div>
-    <p>Interpretation: if you value allowance usage at subscription list economics, <code>c<sub>m</sub></code> is what one average AA task effectively costs you inside this bundle. Inside the allowance the marginal cash cost of another task is $0; the number is an amortized comparison metric, not a per-token invoice.</p>
+    <div class="formula">\[
+c_m = \frac{F_i(d) a_m}{A_{i,m}(d)}
+\]</div>
+    <p>Interpretation: if you value allowance usage at subscription list economics, \(c_m\) is what one average AA task effectively costs you inside this bundle. Inside the allowance the marginal cash cost of another task is $0; the number is an amortized comparison metric, not a per-token invoice.</p>
     <div class="callout">
-      <p><strong>Worked example (OpenCode Go, week, <code>L = $100</code>, AA cost/task <code>a<sub>m</sub> = $0.857478</code>):</strong> <code>F = $10 × 7 / 30.3333 = $2.30769</code>; <code>A = $50</code> (weekly cap); <code>c<sub>m</sub> = 2.30769 × 0.857478 / 50 = $0.03958/task</code>.</p>
+      <p><strong>Worked example (OpenCode Go, week, \(L = \$100\), AA cost/task \(a_m = \$0.857478\)):</strong> \(F = \frac{\$10 \times 7}{30.3333} = \$2.30769\); \(A = \$50\) (weekly cap); \(c_m = \frac{2.30769 \times 0.857478}{50} = \$0.03958/\text{task}\).</p>
     </div>
 
     <h2 id="frontier">4. Dominance, frontier, and sweet spot</h2>
-    <p>Model <code>m</code> dominates model <code>n</code> when it is at least as cheap and at least as intelligent, and strictly better in one dimension:</p>
-    <div class="formula">m ≽ n  ⇔  c<sub>m</sub> ≤ c<sub>n</sub>  and  I<sub>m</sub> ≥ I<sub>n</sub>  with at least one strict inequality</div>
-    <p>The Pareto frontier is the set of nondominated models. <code>core.js</code> computes it without pairwise checks: sort models by ascending <code>c<sub>m</sub></code> (ties by descending <code>I<sub>m</sub></code>), then keep a model exactly when its intelligence exceeds the best intelligence seen so far:</p>
-    <div class="formula">best ← −∞
-for each model in cost-ascending order:
-    if I<sub>m</sub> &gt; best + 10<sup>−9</sup>:
-        mark m on frontier
-        best ← I<sub>m</sub></div>
+    <p>Model \(m\) dominates model \(n\) when it is at least as cheap and at least as intelligent, and strictly better in one dimension:</p>
+    <div class="formula">\[
+\begin{aligned}
+m \succeq n \iff {}&amp;
+  c_m \le c_n,\quad I_m \ge I_n, \\
+&amp;\text{with at least one strict inequality}.
+\end{aligned}
+\]</div>
+    <p>The Pareto frontier is the set of nondominated models. <code>core.js</code> computes it without pairwise checks: sort models by ascending \(c_m\) (ties by descending \(I_m\)), then keep a model exactly when its intelligence exceeds the best intelligence seen so far. For models \(m_1,\ldots,m_N\) in that order, let \(b_k\) be the running best:</p>
+    <div class="formula">\[
+\begin{aligned}
+b_0 &amp;= -\infty, \\
+m_k \in \mathcal{F}
+  &amp;\iff I_{m_k} &gt; b_{k-1} + 10^{-9}, \\
+b_k &amp;=
+\begin{cases}
+I_{m_k}, &amp; I_{m_k} &gt; b_{k-1} + 10^{-9}, \\
+b_{k-1}, &amp; \text{otherwise},
+\end{cases}
+\qquad k = 1,\ldots,N.
+\end{aligned}
+\]</div>
     <p>Amber halos mark frontier models. The shaded band and dotted median use the selected price measure. In AA list-price mode, every eligible model is sampled at its benchmark price, including free plans and models with unpublished subscription allowances.</p>
 
     <h3>Picks</h3>
@@ -108,9 +148,15 @@ for each model in cost-ascending order:
       <li><strong>Cheapest:</strong> first frontier model (lowest effective cost).</li>
       <li><strong>Top quality:</strong> last frontier model (highest intelligence).</li>
       <li><strong>Sweet spot:</strong> the frontier model maximizing the normalized gain over normalized log-cost:
-        <div class="formula">u<sub>m</sub> = (I<sub>m</sub> − I<sub>min</sub>) / (I<sub>max</sub> − I<sub>min</sub>)
-v<sub>m</sub> = (ln max(c<sub>m</sub>, 10<sup>−12</sup>) − ln max(c<sub>min</sub>, 10<sup>−12</sup>)) / (ln max(c<sub>max</sub>, 10<sup>−12</sup>) − ln max(c<sub>min</sub>, 10<sup>−12</sup>))
-sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
+        <div class="formula">\[
+\begin{aligned}
+u_m &amp;= \frac{I_m - I_{\min}}{I_{\max} - I_{\min}}, \\
+\ell_m &amp;= \ln \max(c_m, 10^{-12}), \\
+v_m &amp;= \frac{\ell_m - \ell_{\min}}
+  {\ell_{\max} - \ell_{\min}}, \\
+\text{sweet spot} &amp;= \arg\max_m (u_m - v_m).
+\end{aligned}
+\]</div>
         This is a deterministic heuristic for the “knee” of the frontier (ties go to the later, higher-intelligence model). It is not derived from the uncertainty model.</li>
     </ul>
 
@@ -118,9 +164,9 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
     <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one standard AA task unit per piece. Size scales cost and consumption, not quality.</p>
     <h3>Capacity, deadline, and unknown quotas</h3>
     <ul>
-      <li><strong>Shared pools:</strong> models in the same subscription consume one shared allowance. Each metered unit consumes <code>AA list cost per task / horizon allowance</code> of that pool and costs the same fraction of the horizon fee. Plans may not exceed capacity available by the deadline.</li>
+      <li><strong>Shared pools:</strong> models in the same subscription consume one shared allowance. Each metered unit consumes \(\frac{\text{AA list cost per task}}{\text{horizon allowance}}\) of that pool and costs the same fraction of the horizon fee. Plans may not exceed capacity available by the deadline.</li>
       <li><strong>Deadline is not execution runtime:</strong> <code>hours</code> limits how much subscription quota is available before the deadline. Shorter deadlines shrink fast-reset windows: provider window readings/resets are preferred (stale resets ignored), resets before the deadline are counted, and when resets are unknown a pro-rata refresh scenario is assumed over the deadline. Fee amortization still follows the selected <code>horizon</code>, not <code>hours</code>. The planner does not constrain how long a task may execute.</li>
-      <li><strong>Unknown and free quotas:</strong> allowances are never inferred from the subscription fee. An unpublished/free pool is excluded and flagged as unknown unless the user supplies an explicit assumed number of AA units for the deadline (<code>freeUnits</code>); provider usage percentages alone give no dollar quota. OpenAI paid rows without <code>weekly_allowance_usd</code> are <code>unknown_allowance</code>, not a 1:1 assumption.</li>
+      <li><strong>Unknown and free quotas:</strong> allowances are never inferred from the subscription fee. An unpublished/free pool is excluded from subscription-based planning and flagged as unknown unless the user supplies an explicit assumed number of AA units for the deadline (<code>freeUnits</code>); provider usage percentages alone give no dollar quota. OpenAI paid rows without <code>weekly_allowance_usd</code> are <code>unknown_allowance</code>, not a 1:1 assumption.</li>
     </ul>
     <h3>Budget and objective</h3>
     <p>The budget caps <strong>amortized</strong> cost, not extra cash. The model chart can instead compare all providers at AA list prices, including OpenAI when the subscription allowance is unknown. Changing the chart never changes the budget calculation.</p>
@@ -133,75 +179,112 @@ sweet spot = argmax<sub>m</sub> (u<sub>m</sub> − v<sub>m</sub>)</div>
     <table class="data-table">
       <thead><tr><th scope="col">Parameter</th><th scope="col">Default</th><th scope="col">Meaning</th><th scope="col">Allowed</th></tr></thead>
       <tbody>
-        <tr><td><code>sigma_intelligence</code></td><td>1.5</td><td>Standard deviation of model intelligence, in AA Index points.</td><td>≥ 0</td></tr>
-        <tr><td><code>sigma_log_cost</code></td><td>0.30</td><td>Log-normal sigma on effective cost per task (roughly ±35% at 1σ).</td><td>≥ 0</td></tr>
-        <tr><td><code>sigma_log_assumed_allowance</code></td><td>0.50</td><td>Legacy compatibility parameter: accepted but inactive (core produces no <code>assumed_1:1</code> rows; unpublished OpenAI allowances are unknown unless overridden).</td><td>≥ 0</td></tr>
-        <tr><td><code>draws</code></td><td>2000</td><td>Number of Monte Carlo draws.</td><td>integer 200…5000</td></tr>
-        <tr><td><code>band</code></td><td>0.90</td><td>Central quantile width of the shaded band (90% = 5th–95th percentile).</td><td>0 &lt; band &lt; 1</td></tr>
-        <tr><td><code>seed</code></td><td>20261217</td><td>PRNG seed, so the same request always returns the same band.</td><td>integer 0…2<sup>32</sup>−1</td></tr>
+        <tr><td><code>sigma_intelligence</code></td><td>1.5</td><td>Standard deviation of model intelligence, in AA Index points.</td><td>\(\ge 0\)</td></tr>
+        <tr><td><code>sigma_log_cost</code></td><td>0.30</td><td>Log-normal sigma on effective cost per task (roughly \(\pm 35\%\) at \(1\sigma\)).</td><td>\(\ge 0\)</td></tr>
+        <tr><td><code>sigma_log_assumed_allowance</code></td><td>0.50</td><td>Legacy compatibility parameter: accepted but inactive (core produces no <code>assumed_1:1</code> rows; unpublished OpenAI allowances are unknown unless overridden).</td><td>\(\ge 0\)</td></tr>
+        <tr><td><code>draws</code></td><td>2000</td><td>Number of Monte Carlo draws.</td><td>integer \(200\ldots5000\)</td></tr>
+        <tr><td><code>band</code></td><td>0.90</td><td>Central quantile width of the shaded band (\(90\% =\) 5th–95th percentile).</td><td>\(0 &lt; \texttt{band} &lt; 1\)</td></tr>
+        <tr><td><code>seed</code></td><td>20261217</td><td>PRNG seed, so the same request always returns the same band.</td><td>integer \(0\ldots2^{32}-1\)</td></tr>
       </tbody>
     </table>
 
     <h3>Sampling distributions</h3>
-    <p>For each model <code>m</code> and draw <code>s</code>, independently across models and draws:</p>
-    <div class="formula">I<sub>m</sub><sup>(s)</sup> = I<sub>m</sub> + σ<sub>I</sub> Z<sub>m,s</sub>
-
-ln C<sub>m</sub><sup>(s)</sup> = ln max(c<sub>m</sub>, 10<sup>−12</sup>) + σ<sub>eff,m</sub> Z′<sub>m,s</sub>
-
-σ<sub>eff,m</sub> = sqrt( σ<sub>lnC</sub><sup>2</sup> + 1[ binding_cap<sub>m</sub> = assumed_1:1 ] × σ<sub>lnA</sub><sup>2</sup> ) = σ<sub>lnC</sub>
-
-Z<sub>m,s</sub>, Z′<sub>m,s</sub> ~ iid Normal(0, 1)</div>
-    <p>Equivalently, sampled effective cost is log-normal: <code>C<sub>m</sub><sup>(s)</sup> = max(c<sub>m</sub>, 10<sup>−12</sup>) · exp(σ<sub>eff,m</sub> Z′<sub>m,s</sub>)</code>. Intelligence is modeled as normal in index points; cost is modeled multiplicatively on the log scale so it stays positive and errors are proportional. No core rows have <code>binding_cap = assumed_1:1</code>, so the legacy <code>sigma_log_assumed_allowance</code> term is inactive and <code>σ<sub>eff,m</sub> = sigma_log_cost</code> for every priced model. For Go models, allowance is published. For OpenAI rows without <code>weekly_allowance_usd</code>, effective cost is <code>null</code> and the row is excluded from sampling, probabilities and the band; an explicit weekly allowance override is taken as known and gets only <code>sigma_log_cost</code>.</p>
+    <p>For each model \(m\) and draw \(s\), independently across models and draws:</p>
+    <div class="formula">\[
+\begin{aligned}
+I_m^{(s)} &amp;= I_m + \sigma_I Z_{m,s}, \\[4pt]
+\ln C_m^{(s)}
+  &amp;= \ln \max(c_m, 10^{-12})
+    + \sigma_{\mathrm{eff},m} Z'_{m,s}, \\[4pt]
+\delta_m &amp;= \mathbf{1}[
+  \texttt{binding_cap}_m = \texttt{assumed_1:1}], \\
+\sigma_{\mathrm{eff},m}
+  &amp;= \sqrt{\sigma_{\ln C}^2
+    + \delta_m \sigma_{\ln A}^2}
+  = \sigma_{\ln C}, \\[4pt]
+Z_{m,s}, Z'_{m,s}
+  &amp;\overset{\mathrm{iid}}{\sim} \mathcal{N}(0, 1).
+\end{aligned}
+\]</div>
+    <p>Equivalently, sampled effective cost is log-normal: \(C_m^{(s)} = \max(c_m, 10^{-12}) \exp(\sigma_{\mathrm{eff},m} Z'_{m,s})\). Intelligence is modeled as normal in index points; cost is modeled multiplicatively on the log scale so it stays positive and errors are proportional. No core rows have <code>binding_cap = assumed_1:1</code>, so the legacy <code>sigma_log_assumed_allowance</code> term is inactive and \(\sigma_{\mathrm{eff},m} = \texttt{sigma_log_cost}\) for every priced model. For Go models, allowance is published. For subscription-basis OpenAI rows without <code>weekly_allowance_usd</code>, effective cost is <code>null</code> and the row is excluded from sampling, probabilities and the band; AA list-price mode is unaffected. An explicit weekly allowance override is taken as known and gets only <code>sigma_log_cost</code>.</p>
 
     <h3>Seeded normals</h3>
     <p>The engine uses a 32-bit Mulberry32 PRNG and the Box–Muller transform to turn pairs of uniforms into independent standard normals:</p>
-    <div class="formula">u<sub>1</sub> = 1 − U<sub>1</sub> ∈ (0, 1],  u<sub>2</sub> = U<sub>2</sub> ∈ [0, 1)
-r = sqrt(−2 ln u<sub>1</sub>),  θ = 2π u<sub>2</sub>
-Z = r cos θ,  Z′ = r sin θ</div>
+    <div class="formula">\[
+\begin{aligned}
+u_1 &amp;= 1 - U_1 \in (0,1], &amp;
+u_2 &amp;= U_2 \in [0,1), \\
+r &amp;= \sqrt{-2 \ln u_1}, &amp;
+\theta &amp;= 2\pi u_2, \\
+Z &amp;= r\cos\theta, &amp;
+Z' &amp;= r\sin\theta.
+\end{aligned}
+\]</div>
     <p>No sampling is done at page load beyond <code>rankModels</code> (the static snapshot itself is deterministic).</p>
 
     <h2 id="monte-carlo">7. Monte Carlo band and frontier probability</h2>
-    <p>For each draw <code>s = 1 … D</code>:</p>
+    <p>For each draw \(s = 1,\ldots,D\):</p>
     <ol>
-      <li><strong>Refit the frontier.</strong> Sort the sampled models <code>(C<sub>m</sub><sup>(s)</sup>, I<sub>m</sub><sup>(s)</sup>)</code> by ascending sampled cost, then descending sampled intelligence. Sweep the sorted list keeping a running maximum of sampled intelligence; a model is nondominated in draw <code>s</code> if its sampled intelligence strictly exceeds the running maximum (tolerance <code>10<sup>−12</sup></code>).</li>
+      <li><strong>Refit the frontier.</strong> Sort the sampled models \((C_m^{(s)}, I_m^{(s)})\) by ascending sampled cost, then descending sampled intelligence. Sweep the sorted list keeping a running maximum of sampled intelligence; a model is nondominated in draw \(s\) if its sampled intelligence strictly exceeds the running maximum (tolerance \(10^{-12}\)).</li>
       <li><strong>Accumulate frontier probability.</strong>
-        <div class="formula">P<sub>m</sub> = (1 / D) Σ<sub>s=1..D</sub> 1[ m is nondominated in draw s ]</div>
-        This is reported as <code>frontier_probability</code> on every model row. It answers “how often is this model on the nondominated frontier across the modeled perturbations?”, not “what is the chance this model is best for me?”. A point off the deterministic frontier can still have <code>P<sub>m</sub> &gt; 0</code>.</li>
-      <li><strong>Compute the affordable-intelligence envelope.</strong> Over a log-spaced budget grid <code>x<sub>1</sub> … x<sub>G</sub></code> (<code>G = 121</code>), define for each draw:
-        <div class="formula">Y<sub>s</sub>(x<sub>g</sub>) = max { I<sub>m</sub><sup>(s)</sup> : C<sub>m</sub><sup>(s)</sup> ≤ x<sub>g</sub> }</div>
-        or <code>−∞</code> when no sampled model fits that budget in draw <code>s</code>.</li>
-      <li><strong>Take pointwise quantiles.</strong> Let <code>α = band</code> and <code>p<sub>lo</sub> = (1−α)/2</code>, <code>p<sub>hi</sub> = 1−p<sub>lo</sub></code>. At each grid budget <code>x<sub>g</sub></code>, sort the D values <code>Y<sub>s</sub>(x<sub>g</sub>)</code> and take empirical quantiles with linear interpolation at rank <code>(D−1)p</code>:
-        <div class="formula">q<sub>p</sub>(x<sub>g</sub>) = z<sub>⌊r⌋</sub> + (r − ⌊r⌋)(z<sub>⌈r⌉</sub> − z<sub>⌊r⌋</sub>),  r = (D−1)p
-
-shaded band at x<sub>g</sub> = [ q<sub>p_lo</sub>(x<sub>g</sub>), q<sub>p_hi</sub>(x<sub>g</sub>) ]
-dotted slate line      = q<sub>0.5</sub>(x<sub>g</sub>)</div>
-        If fewer than a <code>p<sub>lo</sub></code> fraction of draws can afford any model at <code>x<sub>g</sub></code> (the order statistic is <code>−∞</code>), that grid point is omitted and the left end of the band is trimmed. The chart's shaded region is the polygon between the low and high curves; the dotted line is the median.</li>
+        <div class="formula">\[
+P_m = \frac{1}{D} \sum_{s=1}^{D}
+  \mathbf{1}[m \text{ is nondominated in draw } s]
+\]</div>
+        This is reported as <code>frontier_probability</code> on every model row. It answers “how often is this model on the nondominated frontier across the modeled perturbations?”, not “what is the chance this model is best for me?”. A point off the deterministic frontier can still have \(P_m &gt; 0\).</li>
+      <li><strong>Compute the affordable-intelligence envelope.</strong> Over a log-spaced budget grid \(x_1,\ldots,x_G\) (\(G = 121\)), define for each draw:
+        <div class="formula">\[
+Y_s(x_g) = \max \{ I_m^{(s)} : C_m^{(s)} \le x_g \}
+\]</div>
+        or \(-\infty\) when no sampled model fits that budget in draw \(s\).</li>
+      <li><strong>Take pointwise quantiles.</strong> Let \(\alpha = \texttt{band}\) and \(p_{\mathrm{lo}} = \frac{1-\alpha}{2}\), \(p_{\mathrm{hi}} = 1-p_{\mathrm{lo}}\). At each grid budget \(x_g\), sort the \(D\) values \(Y_s(x_g)\) and take empirical quantiles with linear interpolation at rank \((D-1)p\):
+        <div class="formula">\[
+\begin{aligned}
+r &amp;= (D-1)p, \\
+q_p(x_g) &amp;= z_{\lfloor r \rfloor}
+  + (r-\lfloor r \rfloor)
+    (z_{\lceil r \rceil}-z_{\lfloor r \rfloor}), \\
+\text{shaded band at } x_g
+  &amp;= [q_{p_{\mathrm{lo}}}(x_g),
+    q_{p_{\mathrm{hi}}}(x_g)], \\
+\text{dotted slate line} &amp;= q_{0.5}(x_g).
+\end{aligned}
+\]</div>
+        If the lower quantile is not finite because too many draws cannot afford any model at \(x_g\), that grid point is omitted. The shaded region lies between the low and high curves; the dotted line is the median.</li>
     </ol>
 
     <h3>Budget grid and visualization window</h3>
     <p>The grid runs log-evenly from</p>
-    <div class="formula">x<sub>min</sub> = min<sub>m</sub> [ max(c<sub>m</sub>, 10<sup>−12</sup>) · exp(−2 σ<sub>eff,m</sub>) ]
-x<sub>max</sub> = max<sub>m</sub> [ max(c<sub>m</sub>, 10<sup>−12</sup>) · exp(+2 σ<sub>eff,m</sub>) ]</div>
-    <p>using <code>UNCERTAINTY_DOMAIN_SIGMAS = 2.0</code>. This ±2σ range is a visualization window around the point estimates; draws themselves are not clipped and can fall outside it. The chart's x-axis is extended to include all finite band points. The band is clipped to the plot rectangle.</p>
+    <div class="formula">\[
+\begin{aligned}
+x_{\min} &amp;= \min_m \left[
+  \max(c_m, 10^{-12}) \exp(-2\sigma_{\mathrm{eff},m})
+\right], \\
+x_{\max} &amp;= \max_m \left[
+  \max(c_m, 10^{-12}) \exp(+2\sigma_{\mathrm{eff},m})
+\right].
+\end{aligned}
+\]</div>
+    <p>using <code>UNCERTAINTY_DOMAIN_SIGMAS = 2.0</code>. This \(\pm 2\sigma\) range is a visualization window around the point estimates; draws themselves are not clipped and can fall outside it. The chart's x-axis is extended to include all finite band points. The band is clipped to the plot rectangle.</p>
 
     <h3>Cost</h3>
-    <p>One request costs <code>O(D · N log N + G · D log D)</code> time for <code>N</code> models, <code>D</code> draws, and <code>G = 121</code> grid points — small enough to run interactively in the browser. Doubling the draws tightens Monte Carlo noise roughly as <code>1/√D</code>; the default 2,000 draws keeps the band smooth at interactive speed. Setting all sigmas to zero collapses every draw onto the deterministic points, making frontier probabilities 0 or 1 and the band a deterministic affordable-intelligence staircase.</p>
+    <p>One request costs \(O(DN\log N + GD\log D)\) time for \(N\) models, \(D\) draws, and \(G = 121\) grid points — small enough to run interactively in the browser. Doubling the draws tightens Monte Carlo noise roughly as \(\frac{1}{\sqrt{D}}\); the default 2,000 draws keeps the band smooth at interactive speed. Setting all sigmas to zero collapses every draw onto the deterministic points, making frontier probabilities 0 or 1 and the band a deterministic affordable-intelligence staircase.</p>
 
     <h2 id="reading">8. How to read the chart — and what it does not say</h2>
     <ul>
       <li><strong>It is modeled sensitivity, not an AA confidence interval.</strong> AA's published Intelligence Index and cost/task are point estimates; the band comes from the editable priors above.</li>
-      <li><strong>The band is pointwise, not simultaneous.</strong> At each budget <code>x</code>, 90% of draws fall between low and high; it is not a 90% probability that the entire frontier lies inside the region. Interpretation of gaps between models matters: overlapping bands at a budget mean the data under this model cannot cleanly separate them there.</li>
+      <li><strong>The band is pointwise, not simultaneous.</strong> At each budget \(x\), 90% of draws fall between low and high; it is not a 90% probability that the entire frontier lies inside the region. Interpretation of gaps between models matters: overlapping bands at a budget mean the data under this model cannot cleanly separate them there.</li>
       <li><strong>Errors are independent across models.</strong> No correlation is modeled, so the frontier difference between models is treated as more informative than it may be in reality (benchmarks share tasks and runs; provider pricing moves together).</li>
-      <li><strong>Cost uncertainty is multiplicative and benchmark-based.</strong> <code>a<sub>m</sub></code> is Artificial Analysis's average task cost estimate, not your invoice. <code>sigma_log_cost</code> is a broad relative uncertainty knob, not a measured standard error.</li>
-      <li><strong>Unpublished OpenAI allowances are unknown, not 1:1.</strong> Without <code>weekly_allowance_usd</code> Codex/OpenAI rows have null effective cost and are excluded from the frontier and uncertainty band; the legacy <code>sigma_log_assumed_allowance</code> parameter is accepted but inactive.</li>
-      <li><strong>Point picks ignore uncertainty.</strong> Cheapest, sweet-spot, and top-quality picks are computed from point estimates <code>(c<sub>m</sub>, I<sub>m</sub>)</code>. Changing sigmas changes the band and <code>P(frontier)</code>, not the deterministic frontier or picks.</li>
+      <li><strong>Cost uncertainty is multiplicative and benchmark-based.</strong> \(a_m\) is Artificial Analysis's average task cost estimate, not your invoice. <code>sigma_log_cost</code> is a broad relative uncertainty knob, not a measured standard error.</li>
+      <li><strong>Unpublished OpenAI allowances are unknown, not 1:1.</strong> Without <code>weekly_allowance_usd</code> Codex/OpenAI rows have null effective subscription cost and are excluded from the subscription-basis frontier and uncertainty band; AA list-price mode is unaffected. The legacy <code>sigma_log_assumed_allowance</code> parameter is accepted but inactive.</li>
+      <li><strong>Point picks ignore uncertainty.</strong> Cheapest, sweet-spot, and top-quality picks are computed from point estimates \((c_m, I_m)\). Changing sigmas changes the band and \(P(\text{frontier})\), not the deterministic frontier or picks.</li>
       <li><strong>Allowances are modeled as horizon budgets.</strong> The Go cap formulas are a horizon-scaled prorating model; actual reset times, per-window pacing, shared usage across models, regional limits, and plan-specific enforcement are provider-side. Free-model daily request caps and model availability restrictions are not modeled.</li>
       <li><strong>Snapshot timing matters.</strong> Both point estimates and the uncertainty model are fixed to the fetched snapshot; prices and model lineups change.</li>
     </ul>
 
     <h2 id="api">9. API / MCP parameters and references</h2>
     <p><code>ParetoCore.rankModels</code>, <code>POST /api/v1/rank</code>, and the MCP tool <code>rank_models</code> accept an optional <code>uncertainty</code> object alongside <code>subscriptions</code> and <code>horizon</code>:</p>
-    <div class="formula">{
+    <pre class="formula">{
   "horizon": "week",
   "uncertainty": {
     "sigma_intelligence": 1.5,
@@ -211,7 +294,7 @@ x<sub>max</sub> = max<sub>m</sub> [ max(c<sub>m</sub>, 10<sup>−12</sup>) · ex
     "band": 0.90,
     "seed": 20261217
   }
-}</div>
+}</pre>
     <p>The rank response includes an <code>uncertainty</code> object with <code>method</code>, <code>assumptions</code>, <code>probabilities</code> keyed by <code>model_id</code>, and <code>band</code> (<code>cost</code>, <code>low</code>, <code>median</code>, <code>high</code> arrays). Each model carries <code>frontier_probability</code>. <code>GET /api/v1/catalog</code> returns the default settings. Usage planning and workload allocation are deterministic. Shared scenario links omit private quota readings.</p>
     <p>Source of truth in this repository: <code>site/core.js</code> (<code>normalizeUncertainty</code>, <code>makeRng</code>, <code>analyzeUncertainty</code>, <code>rankModels</code>, <code>goAllowance</code>, <code>buildRawRows</code>), planner engines <code>site/capacity.js</code> (<code>PFCapacity</code>), <code>site/allocator.js</code> (<code>PFAllocate</code>) and <code>site/planner.js</code> (<code>PFPlanner</code>), snapshot builder <code>scripts/build_snapshot.py</code>, and the browser chart in <code>site/app.js</code>. Model intelligence and list-price cost/task come from <a href="https://artificialanalysis.ai/" rel="noopener">Artificial Analysis</a> via its Data API.</p>
   </article>

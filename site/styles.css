@@ -291,9 +291,37 @@ details.advanced .advanced-body { margin-top: 6px; }
 }
 #api code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 #api p code, #api li code { background: var(--bg); border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; font-size: 0.9em; }
+#api #examples { margin-top: 1.2rem; }
+#api #examples > h3 { margin-top: 0; }
+#api #examples > p { margin-bottom: 0.8rem; }
+#api details.example {
+  min-width: 0; margin: 0.65rem 0; padding: 0.65rem 0.85rem;
+  background: var(--bg); border: 1px solid var(--border-soft); border-radius: 10px;
+}
+#api details.example[open] { background: var(--card); border-color: var(--border); }
+#api details.example > summary {
+  cursor: pointer; color: var(--text); line-height: 1.4; overflow-wrap: anywhere;
+}
+#api details.example > summary:hover { color: var(--teal); }
+#api details.example > summary small {
+  display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.8rem; font-weight: 400;
+}
+#api .waves { min-width: 0; margin: 0.75rem 0; padding-left: 1.6rem; }
+#api .waves li { margin: 0.35rem 0; padding-left: 0.15rem; overflow-wrap: anywhere; }
+#api .waves li::marker { color: var(--teal); font-weight: 700; }
+#api .waves b { overflow-wrap: anywhere; }
+#api details.example > p { margin: 0.6rem 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+#api details.payload { min-width: 0; margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px solid var(--border-soft); }
+#api details.payload > summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+#api details.payload > summary:hover { color: var(--teal); }
+#api details.payload pre { max-width: 100%; margin: 0.65rem 0 0; overflow-x: auto; white-space: pre; }
+#api p code { overflow-wrap: anywhere; }
 
 /* Math documentation page */
-.math-doc { max-width: 900px; }
+.math-doc { max-width: 900px; overflow-wrap: anywhere; }
+.math-doc mjx-container[display="true"] { margin: .35em auto !important; width: max-content; }
+.math-doc mjx-container:not([display]) { max-width: 100%; overflow-x: auto; vertical-align: middle; }
+.math-doc .data-table { display: block; overflow-x: auto; }
 .math-doc h2 { margin-top: 0; }
 .math-doc h3 { margin-top: 1.5rem; }
 .math-doc p, .math-doc li { color: #1e293b; }
@@ -307,9 +335,9 @@ details.advanced .advanced-body { margin-top: 6px; }
 .math-doc .formula {
   background: #f8fafc; border: 1px solid var(--border-soft); border-left: 4px solid var(--teal);
   border-radius: 8px; padding: 12px 16px; margin: 10px 0 14px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.92rem; line-height: 1.65; overflow-x: auto; white-space: pre-wrap;
+  font-size: 1rem; overflow-x: auto;
 }
+.math-doc pre.formula { font-size: .92rem; line-height: 1.65; }
 .math-doc .callout {
   background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
   padding: 12px 16px; margin: 14px 0;

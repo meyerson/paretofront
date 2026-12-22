@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ParetoFront — model frontier for your subscriptions</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
-<link rel="stylesheet" href="./styles.css?v=quota">
+<link rel="stylesheet" href="./styles.css?v=examples">
 <link rel="stylesheet" href="./planner.css?v=preview">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
@@ -213,11 +213,118 @@
     <h2 id="api-heading">Plan with your assistant</h2>
     <p>Install the <a href="/skills/paretofront/SKILL.md">ParetoFront skill</a> or connect the MCP server below.
       Describe your job once. Your assistant breaks it down locally and maps each step to a model using ParetoFront’s cost and capacity estimates.</p>
+    <div id="examples">
+      <h3>Three requests, three compute plans</h3>
+      <p>These plans came from the remote <code>allocate_workload</code> tool. It received subscriptions, anonymous steps and planning settings. Your assistant supplies the task names and coordinates the work in numbered waves.</p>
+      <details class="example">
+        <summary><strong>“Fix a typo in the README.”</strong>
+          <small>OpenCode Go · Efficiency first · 1 hour · 1 model</small></summary>
+        <ol class="waves">
+          <li>Fix the typo → <b>Muse Ember 1.1</b></li>
+        </ol>
+        <p>1/1 steps planned · $0.0882 AA list price · 37 total AA points · 4 frontier points. Go quota was estimated.</p>
+        <details class="payload">
+          <summary>MCP arguments and response excerpt</summary>
+          <pre><code>{
+  "subscriptions": [{"provider":"opencode-go","plan":"go"}],
+  "nodes": [{"tier":0,"depends_on":[]}],
+  "previewQuality": 0,
+  "hours": 1
+}</code></pre>
+          <pre><code>{
+  "basis": "list", "conditional": false, "selected_index": 1,
+  "dag": {
+    "nodes": [
+      {"id":0,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"}
+    ],
+    "waves": [[0]]
+  }
+}</code></pre>
+        </details>
+      </details>
+      <details class="example" open>
+        <summary><strong>“Investigate a performance regression, collect logs, reproduce the issue, and determine the root cause.”</strong>
+          <small>OpenCode Go + ChatGPT Plus · Efficiency first · 4 hours · 3 models</small></summary>
+        <ol class="waves">
+          <li>In parallel: <b>DeepSeek V4.1 Flash</b> inspects the code while two <b>Muse Ember 1.1</b> tasks collect logs and reproduce the issue.</li>
+          <li><b>GPT-6.1 Terra</b> uses all three results to identify the root cause.</li>
+        </ol>
+        <p>4/4 steps planned · $2.2264 AA list price · 159 total AA points · 25 frontier points. Go quota was estimated; ChatGPT capacity was unknown.</p>
+        <details class="payload">
+          <summary>MCP arguments and response excerpt</summary>
+          <pre><code>{
+  "subscriptions": [
+    {"provider":"opencode-go","plan":"go"},
+    {"provider":"openai","plan":"plus"}
+  ],
+  "nodes": [
+    {"tier":1,"depends_on":[]},
+    {"tier":0,"depends_on":[]},
+    {"tier":0,"depends_on":[]},
+    {"tier":2,"depends_on":[0,1,2]}
+  ],
+  "previewQuality": 0,
+  "hours": 4
+}</code></pre>
+          <pre><code>{
+  "basis": "list", "conditional": true, "selected_index": 8,
+  "dag": {
+    "nodes": [
+      {"id":0,"tier":1,"depends_on":[],"model_id":"opencode-go/deepseek-v4.1-flash","status":"planned"},
+      {"id":1,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"},
+      {"id":2,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"},
+      {"id":3,"tier":2,"depends_on":[0,1,2],"model_id":"openai/gpt-6-1-terra","status":"planned"}
+    ],
+    "waves": [[0,1,2],[3]]
+  }
+}</code></pre>
+        </details>
+      </details>
+      <details class="example">
+        <summary><strong>“Design a database migration, implement both migration directions, validate them, and review the complete solution.”</strong>
+          <small>ChatGPT Plus · Quality first · 8 hours · 1 model</small></summary>
+        <p><b>GPT-6.3 Astra</b> handles all five steps in four waves:</p>
+        <ol class="waves">
+          <li>Design the migration.</li>
+          <li>Implement the forward migration and rollback in parallel.</li>
+          <li>Validate both directions.</li>
+          <li>Review the complete solution.</li>
+        </ol>
+        <p>5/5 steps planned · $40.30 AA list price · 305 total AA points · 26 frontier points. ChatGPT capacity was unknown.</p>
+        <details class="payload">
+          <summary>MCP arguments and response excerpt</summary>
+          <pre><code>{
+  "subscriptions": [{"provider":"openai","plan":"plus"}],
+  "nodes": [
+    {"tier":2,"depends_on":[]},
+    {"tier":1,"depends_on":[0]},
+    {"tier":1,"depends_on":[0]},
+    {"tier":0,"depends_on":[1,2]},
+    {"tier":2,"depends_on":[3]}
+  ],
+  "previewQuality": 100,
+  "hours": 8
+}</code></pre>
+          <pre><code>{
+  "basis": "list", "conditional": true, "selected_index": 25,
+  "dag": {
+    "nodes": [
+      {"id":0,"tier":2,"depends_on":[],"model_id":"openai/gpt-6-3-astra","status":"planned"},
+      {"id":1,"tier":1,"depends_on":[0],"model_id":"openai/gpt-6-3-astra","status":"planned"},
+      {"id":2,"tier":1,"depends_on":[0],"model_id":"openai/gpt-6-3-astra","status":"planned"},
+      {"id":3,"tier":0,"depends_on":[1,2],"model_id":"openai/gpt-6-3-astra","status":"planned"},
+      {"id":4,"tier":2,"depends_on":[3],"model_id":"openai/gpt-6-3-astra","status":"planned"}
+    ],
+    "waves": [[0],[1,2],[3],[4]]
+  }
+}</code></pre>
+        </details>
+      </details>
+      <p class="muted small">These are recorded plans, not live quota checks. AA list prices are benchmark estimates, not subscription charges. Scores sum across steps, so compare them only within the same workload.</p>
+    </div>
     <h3>Local MCP · remaining quota</h3>
     <p>From the <a href="https://github.com/meyerson/paretofront">repository</a>, build with <code>python3 scripts/build_worker.py</code>. Configure your assistant to launch <code>node /absolute/path/to/scripts/local_mcp.mjs</code>. It uses the local usage collector. Shared links recalculate without private quota readings.</p>
-    <p>The assistant sends <code>allocate_workload</code> an anonymous dependency graph. Each step requires a difficulty tier and a list of prerequisite indices. Here, step 2 waits for steps 0 and 1:</p>
-    <p>Remote calls require selected subscriptions. Local MCP can detect them automatically.</p>
-    <pre><code>{"subscriptions":[{"provider":"openai","plan":"plus"}],"nodes":[{"tier":0,"depends_on":[]},{"tier":1,"depends_on":[]},{"tier":2,"depends_on":[0,1]}]}</code></pre>
+    <p>Remote calls require selected subscriptions. Local MCP can detect them automatically. In the examples, tiers 0, 1 and 2 mean routine, moderate and complex. <code>depends_on</code> lists prerequisite steps, numbered from zero.</p>
     <h3>Simulate an aggregate workload via HTTP</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/allocate -H 'content-type: application/json' -d '{"counts":[10,0,2],"hours":8}'</code></pre>
 
