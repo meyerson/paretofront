@@ -53,15 +53,18 @@
       <summary>Import remaining quota locally</summary>
       <div id="quotaFields"></div>
     </details>
-    <details class="horizon-details" id="budgetHorizon" hidden>
-      <summary>Subscription cost period</summary>
+    <div class="horizon-details" id="budgetHorizon">
       <div class="horizon-body">
         <fieldset class="horizon-fieldset">
-          <legend class="visually-hidden">Amortization horizon</legend>
+          <legend>Time to finish</legend>
           <div class="segmented" role="radiogroup" aria-label="Horizon">
             <label class="seg">
               <input type="radio" name="horizon" value="5h">
               <span>5 hours</span>
+            </label>
+            <label class="seg">
+              <input type="radio" name="horizon" value="day">
+              <span>Day</span>
             </label>
             <label class="seg">
               <input type="radio" name="horizon" value="week" checked>
@@ -72,10 +75,20 @@
               <span>Month</span>
             </label>
           </div>
-          <p class="muted small" id="horizonHint">Costs are spread over the allowance available in this horizon.</p>
+          <label>Work units <input id="workUnits" type="number" min="1" step="any" value="1" style="width:7em"></label>
+          <details id="tokenProfile">
+            <summary>Size each unit in tokens</summary>
+            <p class="muted small">Enter estimates for one unit of work. Leave blank for a benchmark task on Go or a local message on Plus.</p>
+            <label>Uncached input <input type="number" min="0" data-token="input"></label>
+            <label>Cached input <input type="number" min="0" data-token="cached"></label>
+            <label>Output <input type="number" min="0" data-token="output"></label>
+            <label>Messages per unit (Plus only) <input type="number" min="1" data-token="messages"></label>
+          </details>
+          <p class="muted small" id="horizonHint"></p>
+          <a class="small" href="./math.html#coverage">How much work fits before the deadline? See a worked example →</a>
         </fieldset>
       </div>
-    </details>
+    </div>
   </section>
 
   <!-- Results -->
@@ -92,13 +105,7 @@
 
       <div id="recommendation" hidden>
         <div class="comparison-mode">
-          <h2>Model frontier</h2>
-          <label>Compare by
-            <select id="priceBasis">
-              <option value="list">AA list price</option>
-              <option value="effective">Subscription cost</option>
-            </select>
-          </label>
+          <h2>Accessible Pareto frontier</h2>
         </div>
         <p class="muted small" id="recommendationSentence"></p>
       </div>
@@ -118,7 +125,7 @@
 
       <details class="uncertainty-panel" id="uncertaintyPanel">
         <summary>Uncertainty model &mdash; inputs for the shaded band</summary>
-        <p class="muted small">Each draw varies model intelligence and the selected price measure, then records the best score affordable at each cost. The shaded band shows modeled sensitivity, not an Artificial Analysis confidence interval. <a href="./math.html">Read the math &rarr;</a></p>
+        <p class="muted small">Each draw varies model scores and cost estimates, then checks which models can finish the workload. The shaded band shows sensitivity to these assumptions. <a href="./math.html#uncertainty">Read the math &rarr;</a></p>
         <div class="uncertainty-grid">
           <label class="field">AA Index &sigma; (points)
             <input type="number" id="unc-sigma-intelligence" min="0" step="0.1" inputmode="decimal" aria-label="AA Intelligence Index sigma in points">
@@ -149,7 +156,8 @@
       <!-- Visible anchor target for header/nav links -->
       <div id="chart" class="chart-wrap" tabindex="-1"></div>
       <p class="muted small" id="chartCaption"></p>
-      <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to include them in subscription budgeting.</p>
+      <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to estimate their costs.</p>
+      <p id="plusNote" hidden>Plus: <a href="https://learn.chatgpt.com/docs/pricing">five-hour message estimates</a> vary with complexity. Tokens alone cannot predict message usage. The unpublished weekly limit may reduce coverage.</p>
       <div class="pick-cards" id="pickCards"></div>
     </section>
 
@@ -171,9 +179,9 @@
               <th scope="col">Provider</th>
               <th scope="col">AA Index</th>
               <th scope="col">P(frontier)</th>
-              <th scope="col">Effective $/task</th>
+              <th scope="col">Effective $/unit</th>
               <th scope="col">AA list $/task</th>
-              <th scope="col">Horizon allowance</th>
+              <th scope="col">Capacity · coverage</th>
               <th scope="col">Binding cap</th>
               <th scope="col">Assumption note</th>
             </tr>
@@ -192,11 +200,11 @@
                 <th scope="col"><span class="visually-hidden">Frontier</span></th>
                 <th scope="col">Model</th>
                 <th scope="col">Provider</th>
-                <th scope="col">Effective $/task</th>
+                <th scope="col">Effective $/unit</th>
                 <th scope="col">AA Index</th>
                 <th scope="col">P(frontier)</th>
                 <th scope="col">AA list $/task</th>
-                <th scope="col">Horizon allowance</th>
+              <th scope="col">Capacity · coverage</th>
                 <th scope="col">Binding cap</th>
                 <th scope="col">Allowance source</th>
               </tr>
@@ -218,7 +226,7 @@
     <p><code>usage_stats</code> checks quota locally. <code>pareto_allocate</code> refreshes it on every call and sends selected plan IDs, provider percentages, timestamps, anonymous dependencies and numeric settings to the remote MCP. Prompts, logs and credentials stay out of the request. Unknown limits are conditional. Use local MCP below to keep quota readings on your machine.</p>
     <div id="examples">
       <h3>Three requests, three compute plans</h3>
-      <p>These plans came from the remote <code>allocate_workload</code> tool. It received subscriptions, anonymous steps and planning settings. Your assistant supplies the task names and coordinates the work in numbered waves.</p>
+      <p>These plans were generated by the <code>allocate_workload</code> tool. It received subscriptions, anonymous steps and planning settings. Your assistant supplies the task names and coordinates the work in numbered waves.</p>
       <details class="example">
         <summary><strong>“Fix a typo in the README.”</strong>
           <small>OpenCode Go · Efficiency first · 1 hour · 1 model</small></summary>
@@ -236,7 +244,7 @@
         <ol class="waves">
           <li>Fix the typo → <b>Muse Ember 1.1</b></li>
         </ol>
-        <p>1/1 steps planned · $0.0882 AA list price · 37 total AA points · 4 frontier points. Go quota was estimated.</p>
+        <p>1/1 steps planned · $0.000101 amortized subscription cost · 37 total AA points · 4 frontier points. Go quota was estimated.</p>
         <details class="payload">
           <summary>MCP arguments and response excerpt</summary>
           <pre><code>{
@@ -246,7 +254,7 @@
   "hours": 1
 }</code></pre>
           <pre><code>{
-  "basis": "list", "conditional": false, "selected_index": 1,
+  "basis": "subscription", "conditional": false, "selected_index": 1,
   "dag": {
     "nodes": [
       {"id":0,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"}
@@ -258,7 +266,7 @@
       </details>
       <details class="example" open>
         <summary><strong>“Investigate a performance regression, collect logs, reproduce the issue, and determine the root cause.”</strong>
-          <small>OpenCode Go + ChatGPT Plus · Efficiency first · 4 hours · 3 models</small></summary>
+          <small>OpenCode Go + ChatGPT Plus · Efficiency first · 4 hours · 2 models</small></summary>
         <figure class="task-dag" aria-labelledby="regression-dag-caption">
           <figcaption id="regression-dag-caption" class="visually-hidden">Three independent tasks feed the root-cause analysis.</figcaption>
           <div class="dag-row dag-row-three">
@@ -266,7 +274,7 @@
               <span class="dag-node-label">Task</span>
               <span class="dag-task">Inspect the code</span>
               <span class="dag-node-label">Model</span>
-              <strong class="dag-model">DeepSeek V4.1 Flash</strong>
+              <strong class="dag-model">GPT-6.1 Terra</strong>
             </div>
             <div class="dag-node">
               <span class="dag-node-label">Task</span>
@@ -301,10 +309,10 @@
           </div>
         </figure>
         <ol class="waves">
-          <li>In parallel: <b>DeepSeek V4.1 Flash</b> inspects the code while two <b>Muse Ember 1.1</b> tasks collect logs and reproduce the issue.</li>
+          <li>In parallel: <b>GPT-6.1 Terra</b> inspects the code while two <b>Muse Ember 1.1</b> tasks collect logs and reproduce the issue.</li>
           <li><b>GPT-6.1 Terra</b> uses all three results to identify the root cause.</li>
         </ol>
-        <p>4/4 steps planned · $2.2264 AA list price · 159 total AA points · 25 frontier points. Go quota was estimated; ChatGPT capacity was unknown.</p>
+        <p>4/4 steps planned · $0.003008 amortized subscription cost · 168 total AA points · 22 frontier points. Go quota was estimated. Plus coverage is conditional on shared 5-hour message estimates; weekly limits are unknown.</p>
         <details class="payload">
           <summary>MCP arguments and response excerpt</summary>
           <pre><code>{
@@ -322,10 +330,10 @@
   "hours": 4
 }</code></pre>
           <pre><code>{
-  "basis": "list", "conditional": true, "selected_index": 8,
+  "basis": "subscription", "conditional": true, "selected_index": 7,
   "dag": {
     "nodes": [
-      {"id":0,"tier":1,"depends_on":[],"model_id":"opencode-go/deepseek-v4.1-flash","status":"planned"},
+      {"id":0,"tier":1,"depends_on":[],"model_id":"openai/gpt-6-1-terra","status":"planned"},
       {"id":1,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"},
       {"id":2,"tier":0,"depends_on":[],"model_id":"opencode-go/muse-ember-1.1","status":"planned"},
       {"id":3,"tier":2,"depends_on":[0,1,2],"model_id":"openai/gpt-6-1-terra","status":"planned"}
@@ -412,7 +420,7 @@
           <li>Validate both directions.</li>
           <li>Review the complete solution.</li>
         </ol>
-        <p>5/5 steps planned · $40.30 AA list price · 305 total AA points · 26 frontier points. ChatGPT capacity was unknown.</p>
+        <p>5/5 steps planned · $0.010574 amortized subscription cost · 305 total AA points · 24 frontier points. Plus uses shared five-hour estimates; the weekly limit is unknown.</p>
         <details class="payload">
           <summary>MCP arguments and response excerpt</summary>
           <pre><code>{
@@ -428,7 +436,7 @@
   "hours": 8
 }</code></pre>
           <pre><code>{
-  "basis": "list", "conditional": true, "selected_index": 25,
+  "basis": "subscription", "conditional": true, "selected_index": 23,
   "dag": {
     "nodes": [
       {"id":0,"tier":2,"depends_on":[],"model_id":"openai/gpt-6-3-astra","status":"planned"},
@@ -442,7 +450,7 @@
 }</code></pre>
         </details>
       </details>
-      <p class="muted small">These are recorded plans, not live quota checks. AA list prices are benchmark estimates, not subscription charges. Scores sum across steps, so compare them only within the same workload.</p>
+      <p class="muted small">These recorded plans estimate the share of prepaid fees used. Plus estimates depend on remaining weekly quota. Compare total scores only within the same workload.</p>
     </div>
     <h3>Local MCP · remaining quota</h3>
     <p>From the <a href="https://github.com/meyerson/paretofront">repository</a>, build with <code>python3 scripts/build_worker.py</code>. Configure your assistant to launch <code>node /absolute/path/to/scripts/local_mcp.mjs</code>. It uses the local usage collector. Shared links recalculate without private quota readings.</p>
@@ -479,11 +487,11 @@
   </div>
 </footer>
 
-<script src="./core.js?v=band"></script>
-<script src="./capacity.js?v=quota"></script>
-<script src="./allocator.js"></script>
+<script src="./core.js?v=access"></script>
+<script src="./capacity.js?v=access"></script>
+<script src="./allocator.js?v=access"></script>
 <script src="./plan-charts.js"></script>
-<script src="./planner.js?v=quota"></script>
-<script src="./app.js?v=band"></script>
+<script src="./planner.js?v=access"></script>
+<script src="./app.js?v=access"></script>
 </body>
 </html>

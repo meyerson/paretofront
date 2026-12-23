@@ -11,9 +11,8 @@
   var CODEX_COLOR = '#6d28d9';
   var AMBER = '#d97706';
   var ALLOCATION_COLOR = '#2dd4bf';
-  var HORIZONS = ['5h', 'week', 'month'];
+  var HORIZONS = ['5h', 'day', 'week', 'month'];
   var PARAM_KEY = { 'opencode-go': 'go', 'opencode': 'opencode', 'openai': 'codex' };
-  var TICK_CANDIDATES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   var UNCERTAINTY_PARAMS = {
     sigma_intelligence: 'unc_i',
     sigma_log_cost: 'unc_c'
@@ -73,10 +72,12 @@
     if (value === null || value === undefined || !isFinite(value)) return '—';
     var v = Number(value);
     if (v === 0) return '$0.00';
+    if (v < 0.001) return '$' + v.toPrecision(3);
     if (Math.abs(v) < 10) return '$' + v.toFixed(4);
     return fmtMoney(v, 2);
   }
   function fmtTick(value) {
+    if (value > 0 && value < 0.001) return '$' + value.toPrecision(2);
     if (value >= 1) return '$' + String(Math.round(value * 100) / 100);
     var s = String(parseFloat(value.toFixed(4)));
     return '$' + s;
@@ -229,6 +230,7 @@
     });
     var horizon = selectedHorizon();
     parts.push('horizon=' + encodeURIComponent(horizon));
+    if (byId('workUnits').valueAsNumber > 1) parts.push('workUnits=' + byId('workUnits').valueAsNumber);
     var weekly = readWeeklyRaw();
     if (weekly !== null && weekly !== '') {
       var n = Number(weekly);
@@ -534,7 +536,7 @@
     var card = el('div', 'pick-card ' + cls);
     card.appendChild(el('p', 'pick-label', label));
     card.appendChild(el('p', 'pick-name', pick.name));
-    card.appendChild(el('p', 'pick-cost', fmtCost(pick.cost) + ' per AA task'));
+    card.appendChild(el('p', 'pick-cost', fmtCost(pick.cost) + ' per unit'));
     var meta = el('p', 'muted pick-meta');
     meta.appendChild(document.createTextNode('AA index ' + fmtIndex(pick.intelligence) + ' · '));
     var badge = el('span', badgeClass(pick.provider), providerBadgeText(pick));
@@ -545,16 +547,15 @@
   }
   function samePick(a, b) { return !!(a && b && a.model_id === b.model_id); }
   function buildSentence(result) {
-    if (result.listPrice) return 'Artificial Analysis list prices compare the same benchmark across providers. These are reference prices, not your subscription costs.';
     var s = result.summary;
     var fee = fmtMoney(s.total_horizon_fee_usd, 2);
     var horizonLabel = (result.horizon && result.horizon.label ? String(result.horizon.label) : 'week').toLowerCase();
     var prefix = 'Over a ' + horizonLabel + ' you\u2019re allocating ' + fee + ' of subscriptions. ';
     var cheapest = s.cheapest, sweet = s.sweet_spot, quality = s.quality_pick;
-    if (!cheapest) return prefix + 'No known cost for this bundle. Enter a weekly allowance to compare models.';
+    if (!cheapest) return 'No single model has enough estimated capacity. See partial coverage below or try a mixed workload.';
     if (cheapest.cost === 0) return prefix + at(cheapest) +
       ' has the lowest nominal cost. Check the workload planner for capacity constraints.';
-    function at(pick) { return pick.name + ' at ' + fmtCost(pick.cost) + ' per AA task (AA index ' + fmtIndex(pick.intelligence) + ')'; }
+    function at(pick) { return pick.name + ' at ' + fmtCost(pick.cost) + ' per unit (AA index ' + fmtIndex(pick.intelligence) + ')'; }
     if (samePick(cheapest, sweet) && samePick(cheapest, quality)) {
       return prefix + 'Start with ' + at(cheapest) + ' \u2014 it is both the cheapest and the highest-quality option in this bundle.';
     }
@@ -704,10 +705,11 @@
     var frontier = (result.frontier || []).filter(function (m) {
       return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
-    var basis = result.listPrice ? 'AA list price' : 'Effective cost';
+    var basis = 'Effective cost';
     byId('chart-heading').textContent = basis + ' vs. intelligence';
     byId('chartCaption').textContent = '';
     if (!models.length) {
+      byId('chartCaption').textContent = 'No cost estimate is available. See model scores and unknown limits in the table below.';
       updateAllocationLegend([]);
       return;
     }
@@ -725,6 +727,7 @@
     var bandMedianPts = [];
     if (band && band.cost && band.low && band.high) {
       for (var bi = 0; bi < band.cost.length; bi++) {
+        if (band.low[bi] == null || band.high[bi] == null) continue;
         var bCost = Number(band.cost[bi]);
         var bLow = Number(band.low[bi]);
         var bHigh = Number(band.high[bi]);
@@ -794,12 +797,19 @@
       return margin.top + (1 - (v - yMin) / (yMax - yMin)) * plotH;
     }
 
-    var xticks = TICK_CANDIDATES.filter(function (t) { return t >= domMin && t <= domMax; });
+    var xticks = [];
+    for (var power = Math.floor(Math.log10(domMin)); power <= Math.ceil(Math.log10(domMax)); power++) {
+      [1, 2, 5].forEach(function (factor) {
+        var tick = factor * Math.pow(10, power);
+        if (tick >= domMin && tick <= domMax &&
+            (!xticks.length || xFor(tick) - xFor(xticks[xticks.length - 1]) >= 80)) xticks.push(tick);
+      });
+    }
     if (!xticks.length) xticks = [minCost, maxCost];
 
     var cheapest = result.summary && result.summary.cheapest;
     var quality = result.summary && result.summary.quality_pick;
-    var ariaLabel = 'Pareto chart: ' + basis + ' per AA task (log scale) versus AA Intelligence Index for ' +
+    var ariaLabel = 'Pareto chart: ' + basis + ' per unit (log scale) versus AA Intelligence Index for ' +
       models.length + ' models. Frontier has ' + frontier.length + ' models.' +
       (cheapest ? ' Cheapest is ' + cheapest.name + ' at ' + fmtCost(cheapest.cost) + ' per task.' : '') +
       (quality ? ' Highest intelligence is ' + quality.name + ' at AA index ' + fmtIndex(quality.intelligence) + '.' : '') +
@@ -841,7 +851,7 @@
     // Axis titles
     svg.appendChild(svgEl('text', {
       x: margin.left + plotW / 2, y: H - 14, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155'
-    }, basis + ' per AA task (USD, log scale)'));
+    }, basis + ' per unit (USD, log scale)'));
     svg.appendChild(svgEl('text', {
       x: 18, y: margin.top + plotH / 2, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155',
       transform: 'rotate(-90 18 ' + (margin.top + plotH / 2) + ')'
@@ -849,7 +859,7 @@
 
     function tooltip(row) {
       var text = row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
-        '\n' + basis + ' ' + fmtCost(row.cost) + '/task \u00b7 AA index ' + fmtIndex(row.intelligence);
+        '\n' + basis + ' ' + fmtCost(row.cost) + '/unit \u00b7 AA index ' + fmtIndex(row.intelligence);
       var share = allocationShares[row.model_id];
       if (share > 0) text += '\nWorkload share ' + share + '%';
       if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
@@ -858,15 +868,14 @@
             ? ' over ' + uncertainty.assumptions.draws + ' draws (' + fmtPct(uncertainty.assumptions.band) + ' band)'
             : '');
       }
-      if (result.listPrice) return text;
-      text += '\nHorizon allowance ' + fmtMoney(row.allowance_usd, 2) + ' (' + humanCap(row.binding_cap) + ')' +
+      text += '\nCapacity: ' + coverageLabel(row) + ' (' + humanCap(row.binding_cap) + ')' +
         '\n' + (row.allowance_source || '');
       return text;
     }
     function drawPoint(row, isFrontier) {
       var cx = xFor(row.cost), cy = yFor(row.intelligence);
       var color = providerColor(row.provider);
-      var g = svgEl('g', {});
+      var g = svgEl('g', {opacity: row.feasible === false ? 0.5 : 1});
       var title = svgEl('title', null, tooltip(row));
       chartPoints[row.model_id] = { x: cx, y: cy, row: row, g: g, title: title };
       g.appendChild(title);
@@ -957,7 +966,7 @@
     });
     var layoutPts = frontierPts.slice().sort(function (a, b) { return b.x - a.x; });
     layoutPts.forEach(function (pt) {
-      var label = pt.row.name + ' ' + fmtCost(pt.row.cost) + '/task';
+      var label = pt.row.name + ' ' + fmtCost(pt.row.cost) + '/unit';
       var w = label.length * 7.4 + 16;
       var h = 20;
       var best = null;
@@ -1013,7 +1022,7 @@
     var caption = byId('chartCaption');
     if (caption) {
       var captionText = models.length + ' models \u00b7 ' + frontier.length +
-        ' on the deterministic frontier (amber halos).';
+        ' on the accessible frontier (amber halos). Faded points cover only part of the work.';
       if (hasFree) {
         captionText += ' Green squares sit on the $0 free rail (OpenCode Free and ChatGPT Free); free-plan daily limits are unpublished and not modeled.';
       }
@@ -1048,9 +1057,9 @@
       tr.appendChild(provCell);
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
       tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
-      tr.appendChild(el('td', 'num', fmtCost(result.listPrice ? row.effectiveCost : row.cost)));
+      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
-      tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
+      tr.appendChild(el('td', 'num', coverageLabel(row)));
       tr.appendChild(el('td', null, humanCap(row.binding_cap)));
       tr.appendChild(el('td', null, assumptionNote(row)));
       body.appendChild(tr);
@@ -1081,11 +1090,11 @@
       var provCell = el('td', null);
       provCell.appendChild(badgeSpan(row));
       tr.appendChild(provCell);
-      tr.appendChild(el('td', 'num', fmtCost(result.listPrice ? row.effectiveCost : row.cost)));
+      tr.appendChild(el('td', 'num', fmtCost(row.cost)));
       tr.appendChild(el('td', 'num', fmtIndex(row.intelligence)));
       tr.appendChild(el('td', 'num', fmtProb(row.frontier_probability)));
       tr.appendChild(el('td', 'num', fmtCost(row.aa_list_cost_per_task)));
-      tr.appendChild(el('td', 'num', fmtMoney(row.allowance_usd, 2)));
+      tr.appendChild(el('td', 'num', coverageLabel(row)));
       tr.appendChild(el('td', null, humanCap(row.binding_cap)));
       tr.appendChild(el('td', null, row.allowance_source || '—'));
       body.appendChild(tr);
@@ -1095,23 +1104,18 @@
   }
 
   // ---------- Render orchestration ----------
-  var preferredBasis;
-  function comparisonView(result) {
-    var unpriced = result.models.filter(function (row) {
-      return row.provider === 'openai' && row.cost === null;
-    }).sort(function (a, b) { return b.intelligence - a.intelligence; });
-    var select = byId('priceBasis');
-    select.options[1].disabled = !result.frontier.length;
-    select.value = !result.frontier.length ? 'list' : preferredBasis || 'list';
-    var note = byId('openaiNote');
-    note.hidden = !unpriced.length;
-    if (unpriced.length) {
-      note.firstElementChild.textContent = unpriced.length + ' OpenAI models have scores but no published subscription allowance. Highest: ' +
-        unpriced[0].name + ' (AA ' + fmtIndex(unpriced[0].intelligence) + ').';
-    }
-    var list = select.value === 'list';
-    byId('frontier-heading').textContent = list ? 'AA list-price frontier' : 'Subscription cost frontier';
-    return list ? window.ParetoCore.listPriceView(result) : result;
+  function coverageLabel(row) {
+    if (row.coverage === null) return 'Unknown';
+    function count(n) { return n.toLocaleString(undefined, {maximumFractionDigits: 1}); }
+    return count(row.available_units) + (row.capacity_range ? ' (' + row.capacity_range.map(count).join('–') + ')' : '') +
+      ' units · ' + Math.floor(row.coverage * 100) + '%';
+  }
+  function tokenProfile() {
+    var values = {};
+    document.querySelectorAll('[data-token]').forEach(function (field) {
+      if (field.value) values[field.dataset.token] = field.valueAsNumber;
+    });
+    return Object.keys(values).length ? values : undefined;
   }
 
   function availableModels(options) {
@@ -1119,16 +1123,15 @@
     var panelOpen = byId('workloadPanel').open;
     if (!panelOpen) allocationShares = {};
     if (settings.error) throw new Error(settings.error);
-    settings.currentOnly = !panelOpen;
-    settings.listPreview = true;
+    settings.preview = true;
+    options.hours = settings.hours;
+    options.workUnits = byId('workUnits').valueAsNumber || 1;
     if (settings.usage) settings.usage = window.ParetoCore.scopeUsage(settings.usage, options.subscriptions);
     var capacity = window.PFCapacity(snapshot, options, settings);
-    var eligible = capacity.models.filter(function (row) {
-      return row.capacity === null || row.burn <= row.capacity + 1e-9;
-    });
+    var eligible = capacity.models;
     var usage = settings.usage;
-    var lines = [panelOpen ? 'Within ' + settings.hours + 'h' : 'Available now'];
-    lines[0] += ' · ' + eligible.length + ' models for one AA task · ' +
+    var lines = ['Within ' + settings.hours + 'h'];
+    lines[0] += ' · ' + eligible.length + ' models · ' +
       (usage ? 'local snapshot' : 'estimated without usage data');
     options.subscriptions.forEach(function (sub) {
       var key = sub.provider + '/' + sub.plan;
@@ -1151,20 +1154,26 @@
       lines.push(key + ' · ' + readings.concat(status).join(' · '));
     });
     byId('quotaSummary').textContent = lines.join('\n');
-    return new Set(eligible.map(function (row) { return row.id; }));
+    return capacity;
   }
 
   function render() {
     if (!snapshot || !catalog) return;
     var loading = byId('loadingText');
     if (loading) loading.hidden = true;
+    var hours = window.PFQuotaSettings().hours;
+    document.querySelectorAll('input[name="horizon"]').forEach(function (radio) {
+      radio.checked = window.ParetoCore.parseHorizon(radio.value).days * 24 === hours;
+    });
     syncUrl();
 
     var collected = collectSubscriptions();
     byId('quotaSummary').textContent = '';
+    byId('horizonHint').textContent = '';
     var options = {
       subscriptions: collected.weeklyError ? [] : collected.subscriptions,
-      horizon: selectedHorizon(),
+      horizon: {days: hours / 24},
+      tokens: tokenProfile(),
       as_of: new Date().toISOString()
     };
     window.PFPlanner(snapshot, options);
@@ -1186,11 +1195,11 @@
     var result;
     try {
       var eligible = availableModels(options);
-      if (!eligible.size) {
+      if (!eligible.models.length) {
         hideResultsSections();
         return;
       }
-      result = window.ParetoCore.rankModels(snapshot, Object.assign({}, options, {
+      result = window.ParetoCore.accessibleRank(snapshot, Object.assign({}, options, {
         uncertainty: selectedUncertainty()
       }), eligible);
     } catch (err) {
@@ -1199,7 +1208,13 @@
       return;
     }
     try {
-      result = comparisonView(result);
+      byId('plusNote').hidden = !options.subscriptions.some(function (sub) {
+        return sub.plan === 'plus' && !sub.weekly_allowance_usd;
+      });
+      var note = byId('openaiNote');
+      note.hidden = !result.models.some(function (row) { return row.provider === 'openai' && row.cost === null; });
+      note.firstElementChild.textContent = 'Some ChatGPT models have unknown capacity.';
+      byId('frontier-heading').textContent = 'Accessible frontier';
       renderRecommendation(result);
       renderChart(result);
       byId('chartSection').hidden = false;
@@ -1212,11 +1227,11 @@
     // Horizon hint reflects core label
     var hint = byId('horizonHint');
     if (hint && result.horizon) {
-      if (result.horizon.key === '5h') {
-        hint.textContent = 'Horizon: 5 hours. Costs are spread over the allowance available in this horizon.';
-      } else {
-        hint.textContent = 'Horizon: ' + result.horizon.label + ' (' + result.horizon.days + ' days). Costs are spread over the allowance available in this horizon.';
-      }
+      var tokens = options.tokens;
+      hint.textContent = options.hours + ' hours · ' + (tokens ?
+        ((tokens.input || 0) + (tokens.cached || 0) + (tokens.output || 0)) * options.workUnits + ' tokens' :
+        options.workUnits + (options.workUnits === 1 ? ' work unit' : ' work units')) +
+        ' · Models with enough estimated quota: ' + result.models.filter(function (row) { return row.feasible; }).length;
     }
     var fetched = byId('snapshotFetched');
     var fetchedAt = (result.snapshot && result.snapshot.fetched_at) || snapshot.fetched_at;
@@ -1229,9 +1244,8 @@
     byId('workloadPanel').addEventListener('change', function (event) {
       if (event.target.matches('input,select')) render();
     });
-    byId('priceBasis').addEventListener('change', function () {
-      preferredBasis = this.value;
-      render();
+    document.querySelectorAll('#workUnits,[data-token]').forEach(function (field) {
+      field.addEventListener('input', render);
     });
     byId('openaiNote').querySelector('a').addEventListener('click', function () {
       byId('advanced-openai').open = true;
@@ -1239,7 +1253,10 @@
     });
     var horizonRadios = document.querySelectorAll('input[name="horizon"]');
     Array.prototype.forEach.call(horizonRadios, function (radio) {
-      radio.addEventListener('change', render);
+      radio.addEventListener('change', function () {
+        window.PFSetHours(window.ParetoCore.parseHorizon(selectedHorizon()).days * 24);
+        render();
+      });
     });
     var copyBtn = byId('copyLinkBtn');
     if (copyBtn) copyBtn.addEventListener('click', onCopyClick);
@@ -1263,6 +1280,8 @@
       providers = catalog.providers || [];
       var params = parseParams();
       buildControls(params);
+      if (Number(params.workUnits) >= 1) byId('workUnits').value = Number(params.workUnits);
+      if (!byId('workloadPanel').open) window.PFSetHours(window.ParetoCore.parseHorizon(selectedHorizon()).days * 24);
       setupUncertaintyControls(params);
       var fetched = byId('snapshotFetched');
       if (fetched && snapshot.fetched_at) fetched.textContent = String(snapshot.fetched_at);

@@ -30,7 +30,22 @@
 <main id="math-main" class="wrap">
   <article class="card math-doc">
     <h1>The Math</h1>
-    <p>ParetoFront turns a subscription bundle and a time horizon into one comparable number per model — an effective cost per Artificial Analysis task — then draws the nondominated frontier and a modeled uncertainty band around it. Every formula on this page is what <code>site/core.js</code> computes; there are no hidden constants beyond the defaults listed below.</p>
+    <h2 id="coverage">Can I finish 500 messages before my deadline?</h2>
+    <p>Suppose a plan allows 100 messages every five hours. You start with a full window, can use it immediately, and have no other limits. Here is what changes when you move the deadline:</p>
+    <table>
+      <thead><tr><th>Deadline</th><th>Usable windows</th><th>Messages</th><th>Coverage</th></tr></thead>
+      <tbody>
+        <tr><td>5 hours</td><td>1</td><td>100</td><td>20%</td></tr>
+        <tr><td>10 hours</td><td>2</td><td>200</td><td>40%</td></tr>
+        <tr><td>24 hours</td><td>5</td><td>500</td><td>100%</td></tr>
+      </tbody>
+    </table>
+    <p>The fifth window starts at hour 20. A reset exactly at the deadline arrives too late. If you already used 60 messages in the first window, only 440 fit in the day. If you also have just 300 left for the week and no weekly reset today, the answer falls to 300. Switching models on that plan does not refill its quota.</p>
+    <p><strong>What makes the frontier accessible?</strong> Only models estimated to finish the whole job can earn a halo. Among those, a model earns one if no other choice offers equal or better quality for equal or lower cost with at least one improvement. Faded points can still handle part of a mixed plan. Unknown capacity stays in the model table.</p>
+    <p><strong>What does cost mean?</strong> Divide the share of the subscription fee for that time by the work the remaining quota can cover. If a day costs $1 and 500 units fit, that is $0.002 per unit at full use. It is a way to compare prepaid capacity, not an additional charge.</p>
+    <p><strong>How certain is the answer?</strong> The 100-message limit above is illustrative. OpenAI publishes <a href="https://learn.chatgpt.com/docs/pricing#included-usage">ranges for Plus</a>. For example, 18–150 local messages gives a middle estimate of about 52: the low and high ends are each a factor of 2.9 away. A job of 50 messages fits that estimate but may fail near the low end. Check the range before relying on a tight deadline. The shaded band shows how the answer changes under different assumptions, not a guarantee of completion.</p>
+    <p><strong>Prefer tokens?</strong> Enter uncached input, cached input and output separately. For Plus, also estimate the number of local messages those tokens represent. OpenAI’s <a href="https://learn.chatgpt.com/docs/pricing#token-rates">token rates for credits</a> do not specify how many tokens the subscription includes. Without a message estimate or explicit allowance, Plus capacity stays unknown.</p>
+    <p><a href="./?codex=plus&amp;go=off&amp;opencode=off&amp;horizon=5h&amp;workUnits=500">Try 500 units with the published Plus ranges →</a></p>
 
     <ul class="toc">
       <li><a href="#notation">Notation and horizon</a></li>
@@ -50,14 +65,19 @@
       <tbody>
         <tr><td>\(m\)</td><td>A model in the snapshot (for example <code>opencode-go/deepseek-v4.1-flash</code> or <code>openai/gpt-6-3-astra</code>).</td></tr>
         <tr><td>\(i(m)\)</td><td>The subscription provider + plan that reaches model \(m\) in the selected bundle.</td></tr>
-        <tr><td>\(a_m\)</td><td>Artificial Analysis cost per intelligence-index task for model \(m\) (USD, from the snapshot).</td></tr>
+        <tr><td>\(a_m\)</td><td>Artificial Analysis cost per intelligence-index task for model \(m\) (USD, from the snapshot), used to normalize dollar allowances by default.</td></tr>
+        <tr><td>\(p_m\)</td><td>Estimated dollar price per work unit: \(a_m\) by default, or the snapshot token prices applied to <code>tokens</code>.</td></tr>
         <tr><td>\(I_m\)</td><td>Artificial Analysis Intelligence Index for model \(m\) (higher is better).</td></tr>
-        <tr><td>\(d\)</td><td>Horizon length in days.</td></tr>
+        <tr><td>\(d\)</td><td>Selected horizon length in days.</td></tr>
+        <tr><td>\(h\)</td><td>Exact deadline in hours; <code>hours</code> defaults to \(24d\).</td></tr>
+        <tr><td>\(W\)</td><td>Nominal workload in planning units (<code>workUnits</code>, default \(1\)).</td></tr>
+        <tr><td>\(r\)</td><td>Estimated local messages per work unit for ChatGPT Plus (<code>tokens.messages</code>); \(r=1\) when <code>tokens</code> is omitted.</td></tr>
         <tr><td>\(m_i\)</td><td>Monthly price of subscription \(i\) (catalog default or the request's <code>monthly_usd</code> override).</td></tr>
         <tr><td>\(L_m\)</td><td>Published monthly allowance for model \(m\) under the chosen OpenCode Go plan.</td></tr>
-        <tr><td>\(F_i(d)\)</td><td>Subscription fee prorated to the horizon.</td></tr>
-        <tr><td>\(A_{i,m}(d)\)</td><td>Allowance available to model \(m\) over the horizon.</td></tr>
-        <tr><td>\(c_m\)</td><td>Effective cost per AA task for model \(m\) over the horizon.</td></tr>
+        <tr><td>\(F_i(h)\)</td><td>Subscription fee prorated to the exact deadline.</td></tr>
+        <tr><td>\(A_{i,m}(h)\)</td><td>Usable dollar allowance for model \(m\) by the deadline, when known.</td></tr>
+        <tr><td>\(Q_{i,m}(h)\)</td><td>Usable planning-unit capacity for model \(m\) by the deadline.</td></tr>
+        <tr><td>\(c_m\)</td><td>Effective subscription cost per planning unit for model \(m\).</td></tr>
       </tbody>
     </table>
 
@@ -66,60 +86,67 @@
 D = 7 \times \frac{52}{12}
   = 30.3333\ldots\ \text{days}
 \]</div>
-    <p>Horizons are <code>5h</code> (\(\frac{5}{24}\) days), <code>week</code> (\(7\) days), <code>month</code> (\(D\)), or an explicit <code>{"days": N}</code>.</p>
+    <p>Horizons are <code>5h</code>, <code>day</code>, <code>week</code>, <code>month</code> (\(D\) days), or an explicit <code>{"days": N}</code>. Ranking accepts an exact <code>hours</code> deadline; omitting it uses the selected horizon.</p>
 
-    <h2 id="fees">2. Subscription fee and allowance</h2>
-    <h3>Horizon fee</h3>
-    <p>The fee is a simple time proration of the monthly price:</p>
+    <h2 id="fees">2. Subscription fee and usable capacity</h2>
+    <h3>Exact-deadline fee</h3>
+    <p>The fee is a simple time proration of the monthly price to the exact number of hours:</p>
     <div class="formula">\[
-F_i(d) = \frac{m_i d}{D}
+F_i(h) = \frac{m_i h}{24D}
 \]</div>
-    <p>For example, $10/month over a week is $2.3077.</p>
+    <p>For example, $10/month over a week (\(h=168\)) is $2.3077. Supplying <code>hours</code> changes both this fee and usable capacity; it does not merely rescale a previously computed horizon result.</p>
 
-    <h3>OpenCode Go: minimum of three scaled caps</h3>
-    <p>OpenCode publishes a per-model monthly dollar allowance \(L_m\) for each plan (<code>go</code>, <code>go-plus</code>, <code>go-teams</code>). OpenCode enforces usage over 5-hour, weekly, and monthly windows; ParetoFront scales each cap to the horizon, with at least one window per cap:</p>
+    <h3>OpenCode Go: binding shared window caps</h3>
+    <p>OpenCode publishes a per-model monthly dollar allowance \(L_m\) for each plan (<code>go</code>, <code>go-plus</code>, <code>go-teams</code>). The 5-hour, weekly, and monthly windows have lengths and cap fractions</p>
+    <div class="formula">\[
+(H_{5h},H_{\mathrm{wk}},H_{\mathrm{mo}})=(5,168,24D),\qquad
+(f_{5h},f_{\mathrm{wk}},f_{\mathrm{mo}})=(0.20,0.50,1.00).
+\]</div>
+    <p>When reset times are unknown, the estimated number of fresh windows available before the deadline is</p>
+    <div class="formula">\[
+N_w(h)=\left\lceil\frac{h}{H_w}\right\rceil .
+\]</div>
+    <p>Before current-usage adjustments, each window therefore permits \(A_{w,m}=f_w L_m N_w(h)\), and usable allowance is \(A_{i,m}(h)=\min_w A_{w,m}\). The cap attaining the minimum is reported as <code>binding_cap</code> (<code>5h</code>, <code>weekly</code>, or <code>monthly</code>). Current consumption is deducted in normalized pool units. Models on one subscription draw from the same binding caps; their allowances are not independent budgets.</p>
+    <p>With provider reset times, ParetoFront uses the observed remainder plus windows whose resets occur strictly before the deadline. The deadline is <strong>exclusive</strong>: a reset exactly at \(t_0+h\) contributes nothing, and stale reset readings are ignored. The ceiling rule is the estimate used when reset information is unavailable, not a claim about the provider's actual reset schedule.</p>
+    <p>For a fresh one-week scenario and \(L_m = \$100\): \(N_{5h}=34\), \(N_{\mathrm{wk}}=1\), and \(N_{\mathrm{mo}}=1\), so \(A_{5h}=\$680\), \(A_{\mathrm{wk}}=\$50\), and \(A_{\mathrm{mo}}=\$100\); the shared <code>weekly</code> cap binds.</p>
+
+    <h3>ChatGPT Plus: published local message ranges</h3>
+    <p>Without an override, ChatGPT Plus uses the model-specific local message ranges per 5 hours published at <a href="https://learn.chatgpt.com/docs/pricing" rel="noopener">learn.chatgpt.com/docs/pricing</a>. Without <code>tokens</code>, one planning unit is a proxy for one local message (\(r=1\)). When <code>tokens</code> is supplied, <code>tokens.messages</code> is required to estimate Plus capacity; token counts alone are never converted to messages. For a published range \([\underline M_m,\overline M_m]\), the point capacity per 5-hour window is the geometric midpoint</p>
+    <div class="formula">\[
+\widehat M_m=\sqrt{\underline M_m\,\overline M_m},\qquad
+Q_{i,m}(h)=\frac{N_{5h}(h)\widehat M_m}{r}
+\]</div>
+    <p>before current-usage adjustments. A unit assigned to model \(m\) applies normalized burn \(r/\widehat M_m\) to the shared 5-hour pool, so ranges on different models do not create additive capacity. The corresponding capacity range has endpoints \(N_{5h}\underline M_m/r\) and \(N_{5h}\overline M_m/r\); it also defines the log-uniform sensitivity draw shared by Plus models in <a href="#uncertainty">§6</a>.</p>
+    <p>The weekly message count is <strong>unknown</strong>: ParetoFront does not infer it by repeating the 5-hour range or from the subscription fee. Provider-reported exhaustion is a hard gate until a qualifying reset, even when midpoint capacity would otherwise remain. These message counts are planning proxies, not guaranteed Codex token or dollar allowances.</p>
+
+    <h3>Other paid OpenAI plans and overrides</h3>
+    <p>For other paid ChatGPT / Codex plans without a known allowance, capacity and effective paid cost remain unknown:</p>
     <div class="formula">\[
 \begin{aligned}
-A_{5h} &amp;= 0.20 L_m
-  \max\!\left(1, \frac{d}{5/24}\right), \\
-A_{\mathrm{wk}} &amp;= 0.50 L_m
-  \max\!\left(1, \frac{d}{7}\right), \\
-A_{\mathrm{mo}} &amp;= 1.00 L_m
-  \max\!\left(1, \frac{d}{D}\right), \\[4pt]
-A_{i,m}(d) &amp;= \min(A_{5h}, A_{\mathrm{wk}}, A_{\mathrm{mo}}).
-\end{aligned}
-\]</div>
-    <p>The cap attaining the minimum is reported as <code>binding_cap</code> (<code>5h</code>, <code>weekly</code>, or <code>monthly</code>). For a one-week horizon and \(L_m = \$100\): \(A_{5h} = \$672\), \(A_{\mathrm{wk}} = \$50\), \(A_{\mathrm{mo}} = \$100\); the <code>weekly</code> cap binds. At exactly one month (\(d = D\)) the monthly cap binds; for horizons shorter than 5 hours the 5-hour cap binds.</p>
-
-    <h3>OpenAI / Codex Pro: unpublished allowance</h3>
-    <p>OpenAI does not publish a dollar allowance for ChatGPT / Codex paid plans. ParetoFront does not assume a 1:1 allowance; without an override the allowance is treated as unknown:</p>
-    <div class="formula">\[
-\begin{aligned}
-A_{i,m}(d) &amp;= \text{unknown }(\mathrm{null}), \\
+Q_{i,m}(h) &amp;= \text{unknown }(\mathrm{null}), \\
+c_m &amp;= \mathrm{null}, \\
 \texttt{binding_cap} &amp;= \texttt{unknown_allowance}.
 \end{aligned}
 \]</div>
-    <p>Unknown-allowance rows have <code>cost = null</code> on the subscription basis. On that basis only, they are excluded from the deterministic frontier and from the uncertainty draws, band and probabilities (their <code>frontier_probability</code> is 0). If the request supplies a known weekly allowance \(w\) (USD/week), it is scaled by the horizon:</p>
-    <div class="formula">\[
-\begin{aligned}
-A_{i,m}(d) &amp;= \frac{w d}{7}, \\
-\texttt{binding_cap} &amp;= \texttt{weekly_allowance_override}.
-\end{aligned}
-\]</div>
-    <p>With an override, the horizon length \(d\) cancels in effective cost: \(c_m = \frac{7 m_i a_m}{D w}\).</p>
+    <p>Unknown paid rows cannot enter the deterministic frontier or its uncertainty draws, band, and probabilities (their <code>frontier_probability</code> is 0). A planner may nevertheless show an allocation that depends on their unknown capacity as <strong>conditional</strong>. An explicit <code>weekly_allowance_usd</code> override supplies a user-defined weekly dollar cap, with <code>binding_cap = weekly_allowance_override</code>; the same shared-pool, usage, reset, and exclusive-deadline rules then apply. Fees and usage percentages alone never establish a dollar allowance.</p>
 
-    <h2 id="effective-cost">3. Effective cost per task</h2>
-    <p>For each model, spread the prorated subscription fee across the allowance available over the horizon, then multiply by the model's AA benchmark cost per task:</p>
+    <h2 id="effective-cost">3. Effective cost per planning unit</h2>
+    <p>For every model with known positive usable capacity, spread the exact-deadline subscription fee across that capacity:</p>
     <div class="formula">\[
-c_m = \frac{F_i(d) a_m}{A_{i,m}(d)}
+c_m = \frac{F_i(h)}{Q_{i,m}(h)}.
 \]</div>
-    <p>Interpretation: if you value allowance usage at subscription list economics, \(c_m\) is what one average AA task effectively costs you inside this bundle. Inside the allowance the marginal cash cost of another task is $0; the number is an amortized comparison metric, not a per-token invoice.</p>
+    <p>For a dollar-denominated allowance, \(Q_{i,m}(h)=A_{i,m}(h)/p_m\), giving the equivalent form</p>
+    <div class="formula">\[
+c_m = \frac{F_i(h)p_m}{A_{i,m}(h)}.
+\]</div>
+    <p>Without <code>tokens</code>, \(p_m=a_m\): one work unit is one AA-task-equivalent on Go and other dollar-metered rows. An optional per-work-unit estimate such as <code>tokens: {"input":1000,"output":200,"cached":100,"messages":2}</code> instead computes \(p_m\) from snapshot per-million input, output and cache-read prices. The <code>input</code> count excludes cached reads. There is no fixed token-to-AA-task or token-to-message conversion; <code>messages</code> is optional, but required to estimate Plus whenever <code>tokens</code> is present.</p>
+    <p>For ChatGPT Plus without an override, \(Q\) is instead the proxied message capacity above, and one unit proxies one local message only when <code>tokens</code> is omitted. A nominal workload of \(W=\texttt{workUnits}\) planning units is feasible on a known row when \(Q_{i,m}(h)\ge W\); its nominal amortized cost is \(Wc_m\). Inside the allowance the marginal cash cost of another unit is $0; \(c_m\) is an amortized comparison metric, not a per-token invoice.</p>
     <div class="callout">
-      <p><strong>Worked example (OpenCode Go, week, \(L = \$100\), AA cost/task \(a_m = \$0.857478\)):</strong> \(F = \frac{\$10 \times 7}{30.3333} = \$2.30769\); \(A = \$50\) (weekly cap); \(c_m = \frac{2.30769 \times 0.857478}{50} = \$0.03958/\text{task}\).</p>
+      <p><strong>Worked example (OpenCode Go, fresh week, \(L = \$100\), AA cost/task \(a_m = \$0.857478\)):</strong> \(F = \frac{\$10 \times 168}{24\times30.3333} = \$2.30769\); \(A = \$50\) (weekly cap); \(Q=50/0.857478\); \(c_m = \frac{2.30769 \times 0.857478}{50} = \$0.03958/\text{planning unit}\).</p>
     </div>
 
     <h2 id="frontier">4. Dominance, frontier, and sweet spot</h2>
-    <p>Model \(m\) dominates model \(n\) when it is at least as cheap and at least as intelligent, and strictly better in one dimension:</p>
+    <p>Only rows with known finite subscription cost and nominal feasible capacity \(Q_{i,m}(h)\ge W\) participate in dominance. Model \(m\) dominates model \(n\) when both are eligible, \(m\) is at least as cheap and at least as intelligent, and it is strictly better in one dimension:</p>
     <div class="formula">\[
 \begin{aligned}
 m \succeq n \iff {}&amp;
@@ -127,7 +154,7 @@ m \succeq n \iff {}&amp;
 &amp;\text{with at least one strict inequality}.
 \end{aligned}
 \]</div>
-    <p>The Pareto frontier is the set of nondominated models. <code>core.js</code> computes it without pairwise checks: sort models by ascending \(c_m\) (ties by descending \(I_m\)), then keep a model exactly when its intelligence exceeds the best intelligence seen so far. For models \(m_1,\ldots,m_N\) in that order, let \(b_k\) be the running best:</p>
+    <p>The Pareto frontier is the set of nondominated eligible models. Unknown-capacity, unknown-paid-cost, and nominally infeasible rows may remain visible as conditional or unavailable alternatives, but they cannot dominate or displace a feasible known model. <code>core.js</code> computes the frontier without pairwise checks: sort eligible models by ascending \(c_m\) (ties by descending \(I_m\)), then keep a model exactly when its intelligence exceeds the best intelligence seen so far. For models \(m_1,\ldots,m_N\) in that order, let \(b_k\) be the running best:</p>
     <div class="formula">\[
 \begin{aligned}
 b_0 &amp;= -\infty, \\
@@ -141,7 +168,7 @@ b_{k-1}, &amp; \text{otherwise},
 \qquad k = 1,\ldots,N.
 \end{aligned}
 \]</div>
-    <p>Amber halos mark frontier models. The shaded band and dotted median use the selected price measure. In AA list-price mode, every eligible model is sampled at its benchmark price, including free plans and models with unpublished subscription allowances.</p>
+    <p>Amber halos mark frontier models. The shaded band and dotted median use the same subscription basis: there is one accessible subscription frontier and no AA list-price mode. AA cost per task remains an input for normalizing known dollar allowances, not an alternative way to price unpriced plans.</p>
 
     <h3>Picks</h3>
     <ul>
@@ -161,20 +188,21 @@ v_m &amp;= \frac{\ell_m - \ell_{\min}}
     </ul>
 
     <h2 id="planner">5. Workload planning (website)</h2>
-    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one standard AA task unit per piece. Size scales cost and consumption, not quality.</p>
+    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner and the same effective-subscription-cost basis as <code>accessibleRank</code>. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one planning unit per piece. Without <code>tokens</code>, a planning unit is one AA-task-equivalent for dollar-metered capacity and proxies one local message for ChatGPT Plus. The optional per-unit <code>tokens</code> estimate follows <a href="#effective-cost">§3</a>. Size scales cost and consumption, not quality.</p>
     <h3>Capacity, deadline, and unknown quotas</h3>
     <ul>
-      <li><strong>Shared pools:</strong> models in the same subscription consume one shared allowance. Each metered unit consumes \(\frac{\text{AA list cost per task}}{\text{horizon allowance}}\) of that pool and costs the same fraction of the horizon fee. Plans may not exceed capacity available by the deadline.</li>
-      <li><strong>Deadline is not execution runtime:</strong> <code>hours</code> limits how much subscription quota is available before the deadline. Shorter deadlines shrink fast-reset windows: provider window readings/resets are preferred (stale resets ignored), resets before the deadline are counted, and when resets are unknown a pro-rata refresh scenario is assumed over the deadline. Fee amortization still follows the selected <code>horizon</code>, not <code>hours</code>. The planner does not constrain how long a task may execute.</li>
-      <li><strong>Unknown and free quotas:</strong> allowances are never inferred from the subscription fee. An unpublished/free pool is excluded from subscription-based planning and flagged as unknown unless the user supplies an explicit assumed number of AA units for the deadline (<code>freeUnits</code>); provider usage percentages alone give no dollar quota. OpenAI paid rows without <code>weekly_allowance_usd</code> are <code>unknown_allowance</code>, not a 1:1 assumption.</li>
+      <li><strong>Shared pools and binding caps:</strong> models in the same subscription consume one shared allowance. Each assigned unit applies that model's normalized burn to the common pool and costs the same fraction of the exact-deadline fee. The minimum usable 5-hour, weekly, and monthly cap binds; capacities on different models are never added together. Known plans may not exceed capacity available by the deadline.</li>
+      <li><strong>Deadline is exclusive and is not execution runtime:</strong> <code>hours</code> determines both fee proration and usable capacity. Provider readings and non-stale reset times are preferred; only resets strictly before the deadline count. When resets are unknown, the estimate uses \(\lceil h/H_w\rceil\) fresh windows of length \(H_w\). The planner does not constrain how long a task may execute.</li>
+      <li><strong>Unknown capacity is conditional:</strong> unknown paid capacity has <code>cost = null</code>; it is never inferred from fees or percentages. The planner may use it only for a clearly conditional allocation, never as known feasible capacity. Free pools require an explicit assumed number of planning units (<code>freeUnits</code>) unless they are being shown as conditional. Provider-reported exhaustion and reserves remain hard gates for priced and unpriced plans.</li>
+      <li><strong>ChatGPT Plus:</strong> without an override, the published local 5-hour message ranges supply normalized shared capacity through their geometric midpoints. One unit proxies one message only when <code>tokens</code> is omitted; otherwise <code>tokens.messages</code> is required for Plus estimation. The weekly message count stays unknown, and provider exhaustion gates can override nominal midpoint capacity.</li>
     </ul>
     <h3>Budget and objective</h3>
-    <p>The budget caps <strong>amortized</strong> cost, not extra cash. The model chart can instead compare all providers at AA list prices, including OpenAI when the subscription allowance is unknown. Changing the chart never changes the budget calculation.</p>
-    <p>Allocation respects each difficulty's threshold, shared capacity and the budget. It prioritizes <strong>coverage</strong> (assigned tasks), then the sum of AA scores counted once per assigned task, then hard-task coverage. This is a proxy, not a success probability. The bounded beam search and greedy constructions in <code>PFAllocate</code> yield an <strong>approximate</strong> frontier.</p>
+    <p>Every allocation uses <code>basis = subscription</code>. An explicit budget caps <strong>amortized</strong> subscription cost, not extra cash. With no budget, the planner first maximizes <strong>coverage</strong>, then uses <code>previewQuality</code> (0–100, default 0) to move between efficiency and quality among maximum-coverage plans. Unpriced plans are fallbacks after priced plans at equal coverage; their unknown cost is not converted to an AA list price.</p>
+    <p>Allocation respects each difficulty's threshold, shared capacity, exhaustion gates, DAG dependencies and (when given) the budget. Quality is the sum of AA scores counted once per assigned task, a proxy rather than a success probability. The bounded beam search and greedy constructions in <code>PFAllocate</code> yield an <strong>approximate</strong> frontier.</p>
     <p><strong>Privacy:</strong> pasted <code>usage_state</code> v1 JSON is parsed and kept in browser memory only. It is never written to the URL or sent over the network; leaving it blank plans from a fresh allowance.</p>
 
     <h2 id="uncertainty">6. The uncertainty model</h2>
-    <p>Artificial Analysis publishes point estimates for the Intelligence Index and cost per task; the free Data API does not include confidence intervals for them. ParetoFront does not invent a confidence interval and call it AA's. Instead it exposes a transparent, editable <strong>parametric sensitivity model</strong> around the point estimates and shows how the frontier responds. The defaults are deliberately simple and can be changed in the chart panel or per API/MCP request.</p>
+    <p>Artificial Analysis publishes point estimates for the Intelligence Index and cost per task; the free Data API does not include confidence intervals for them. ParetoFront does not invent a confidence interval and call it AA's. Instead it exposes a transparent, editable <strong>parametric sensitivity model</strong> around the point estimates and shows how the subscription frontier responds. ChatGPT Plus additionally propagates its published local message range with a log-uniform capacity draw. The defaults are deliberately simple and can be changed in the chart panel or per API/MCP request.</p>
 
     <table class="data-table">
       <thead><tr><th scope="col">Parameter</th><th scope="col">Default</th><th scope="col">Meaning</th><th scope="col">Allowed</th></tr></thead>
@@ -189,7 +217,7 @@ v_m &amp;= \frac{\ell_m - \ell_{\min}}
     </table>
 
     <h3>Sampling distributions</h3>
-    <p>For each model \(m\) and draw \(s\), independently across models and draws:</p>
+    <p>AA-index noise and multiplicative effective-cost noise are sampled for each model \(m\) and draw \(s\) as follows. ChatGPT Plus capacity additionally uses the shared log-uniform draw described below:</p>
     <div class="formula">\[
 \begin{aligned}
 I_m^{(s)} &amp;= I_m + \sigma_I Z_{m,s}, \\[4pt]
@@ -206,7 +234,7 @@ Z_{m,s}, Z'_{m,s}
   &amp;\overset{\mathrm{iid}}{\sim} \mathcal{N}(0, 1).
 \end{aligned}
 \]</div>
-    <p>Equivalently, sampled effective cost is log-normal: \(C_m^{(s)} = \max(c_m, 10^{-12}) \exp(\sigma_{\mathrm{eff},m} Z'_{m,s})\). Intelligence is modeled as normal in index points; cost is modeled multiplicatively on the log scale so it stays positive and errors are proportional. No core rows have <code>binding_cap = assumed_1:1</code>, so the legacy <code>sigma_log_assumed_allowance</code> term is inactive and \(\sigma_{\mathrm{eff},m} = \texttt{sigma_log_cost}\) for every priced model. For Go models, allowance is published. For subscription-basis OpenAI rows without <code>weekly_allowance_usd</code>, effective cost is <code>null</code> and the row is excluded from sampling, probabilities and the band; AA list-price mode is unaffected. An explicit weekly allowance override is taken as known and gets only <code>sigma_log_cost</code>.</p>
+    <p>For Plus ranges, draw one \(u_s\) uniformly between 0 and 1 for all models in a trial. Use \(Q_m^{(s)}=L_m(U_m/L_m)^{u_s}\), where \(L_m,U_m\) are the low and high capacities after accounting for the deadline and remaining quota. Replace \(c_m\) above with \(F_i(h)/Q_m^{(s)}\). This gives equal weight to equal ratios and moves all Plus models toward the same end of their ranges. It is a sensitivity assumption, not measured odds. Exclude a model in any trial where capacity falls short of the workload. Unknown capacity never enters the band; feasible free models stay at zero cost.</p>
 
     <h3>Seeded normals</h3>
     <p>The engine uses a 32-bit Mulberry32 PRNG and the Box–Muller transform to turn pairs of uniforms into independent standard normals:</p>
@@ -265,7 +293,7 @@ x_{\max} &amp;= \max_m \left[
 \right].
 \end{aligned}
 \]</div>
-    <p>using <code>UNCERTAINTY_DOMAIN_SIGMAS = 2.0</code>. This \(\pm 2\sigma\) range is a visualization window around the point estimates; draws themselves are not clipped and can fall outside it. The chart's x-axis is extended to include all finite band points. The band is clipped to the plot rectangle.</p>
+    <p>For Plus, use the cost at the upper capacity bound in the minimum and the cost at the lower capacity bound in the maximum. This \(\pm 2\sigma\) range sets the display window; simulated costs can fall outside it.</p>
 
     <h3>Cost</h3>
     <p>One request costs \(O(DN\log N + GD\log D)\) time for \(N\) models, \(D\) draws, and \(G = 121\) grid points — small enough to run interactively in the browser. Doubling the draws tightens Monte Carlo noise roughly as \(\frac{1}{\sqrt{D}}\); the default 2,000 draws keeps the band smooth at interactive speed. Setting all sigmas to zero collapses every draw onto the deterministic points, making frontier probabilities 0 or 1 and the band a deterministic affordable-intelligence staircase.</p>
@@ -274,18 +302,21 @@ x_{\max} &amp;= \max_m \left[
     <ul>
       <li><strong>It is modeled sensitivity, not an AA confidence interval.</strong> AA's published Intelligence Index and cost/task are point estimates; the band comes from the editable priors above.</li>
       <li><strong>The band is pointwise, not simultaneous.</strong> At each budget \(x\), 90% of draws fall between low and high; it is not a 90% probability that the entire frontier lies inside the region. Interpretation of gaps between models matters: overlapping bands at a budget mean the data under this model cannot cleanly separate them there.</li>
-      <li><strong>Errors are independent across models.</strong> No correlation is modeled, so the frontier difference between models is treated as more informative than it may be in reality (benchmarks share tasks and runs; provider pricing moves together).</li>
+      <li><strong>Plus capacity draws are shared.</strong> Other score and cost errors are modeled independently, even though benchmarks and provider prices may move together.</li>
       <li><strong>Cost uncertainty is multiplicative and benchmark-based.</strong> \(a_m\) is Artificial Analysis's average task cost estimate, not your invoice. <code>sigma_log_cost</code> is a broad relative uncertainty knob, not a measured standard error.</li>
-      <li><strong>Unpublished OpenAI allowances are unknown, not 1:1.</strong> Without <code>weekly_allowance_usd</code> Codex/OpenAI rows have null effective subscription cost and are excluded from the subscription-basis frontier and uncertainty band; AA list-price mode is unaffected. The legacy <code>sigma_log_assumed_allowance</code> parameter is accepted but inactive.</li>
+      <li><strong>Weekly capacity is unknown on Plus.</strong> The five-hour estimate is conditional on the weekly limit allowing the work. A reported exhausted window blocks work until reset.</li>
       <li><strong>Point picks ignore uncertainty.</strong> Cheapest, sweet-spot, and top-quality picks are computed from point estimates \((c_m, I_m)\). Changing sigmas changes the band and \(P(\text{frontier})\), not the deterministic frontier or picks.</li>
-      <li><strong>Allowances are modeled as horizon budgets.</strong> The Go cap formulas are a horizon-scaled prorating model; actual reset times, per-window pacing, shared usage across models, regional limits, and plan-specific enforcement are provider-side. Free-model daily request caps and model availability restrictions are not modeled.</li>
+      <li><strong>Quota is not throughput.</strong> Window totals bound how much work could fit. Overlapping limits, task durations, concurrency and provider restrictions can reduce what actually finishes.</li>
       <li><strong>Snapshot timing matters.</strong> Both point estimates and the uncertainty model are fixed to the fetched snapshot; prices and model lineups change.</li>
     </ul>
 
     <h2 id="api">9. API / MCP parameters and references</h2>
-    <p><code>ParetoCore.rankModels</code>, <code>POST /api/v1/rank</code>, and the MCP tool <code>rank_models</code> accept an optional <code>uncertainty</code> object alongside <code>subscriptions</code> and <code>horizon</code>:</p>
+    <p><code>ParetoCore.accessibleRank</code>, <code>POST /api/v1/rank</code>, and MCP <code>rank_models</code> accept a deadline, workload size, optional token profile and optional uncertainty settings:</p>
     <pre class="formula">{
-  "horizon": "week",
+  "subscriptions": [{"provider":"openai","plan":"plus"}],
+  "hours": 24,
+  "workUnits": 500,
+  "tokens": {"input":1000,"cached":100,"output":200,"messages":1},
   "uncertainty": {
     "sigma_intelligence": 1.5,
     "sigma_log_cost": 0.30,

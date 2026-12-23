@@ -418,7 +418,7 @@
   var catalog = ParetoCore.subscriptionCatalog(snapshot);
   var horizonKeys = catalog.horizons.map(function (h) { return h.key; });
   check('catalog: horizons include week', horizonKeys.indexOf('week') !== -1);
-  check('catalog: horizons are exactly 5h/week/month', horizonKeys.join(',') === '5h,week,month');
+  check('catalog: horizons match the deadline presets', horizonKeys.join(',') === '5h,day,week,month');
   var threwQuarter = false, threwYear = false;
   try { ParetoCore.parseHorizon('quarter'); } catch (e) { threwQuarter = true; }
   try { ParetoCore.parseHorizon('year'); } catch (e) { threwYear = true; }

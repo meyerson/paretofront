@@ -196,7 +196,7 @@
       scenarioTripletValid(value.units, 0.01, 10000, false) &&
       scenarioTripletValid(value.floors, 0, 100, false) &&
       scenarioNumberValid(value.budget, 0, Infinity) &&
-      scenarioNumberValid(value.hours, 1, 720) &&
+      scenarioNumberValid(value.hours, 1, 728) &&
       (value.freeUnits === null || scenarioNumberValid(value.freeUnits, 0, Infinity));
   }
   function parseScenarioHash() {
@@ -205,6 +205,12 @@
     try {
       var parsed = JSON.parse(decodeURIComponent(hash.slice(SCENARIO_PREFIX.length)));
       var step = parsed && parsed.previewQuality;
+      var tokens = parsed && parsed.tokens;
+      if (tokens && !Array.isArray(tokens) && (tokens.input || tokens.output || tokens.cached) &&
+          Object.keys(tokens).every(function (key) {
+            return ['input', 'cached', 'output', 'messages'].includes(key) &&
+              Number.isSafeInteger(tokens[key]) && tokens[key] >= (key === 'messages' ? 1 : 0);
+          })) delete parsed.tokens;
       if (step !== undefined && scenarioNumberValid(step, 0, 100)) delete parsed.previewQuality;
       if (!scenarioObjectValid(parsed)) {
         scenarioLinkError = 'Scenario link ignored: invalid settings or unsupported fields. Defaults are in use; no usage was imported.';
@@ -218,6 +224,12 @@
       settings.floors = parsed.floors.slice();
       settings.budget = parsed.budget;
       settings.hours = parsed.hours;
+      if (tokens) {
+        byId('tokenProfile').open = true;
+        document.querySelectorAll('[data-token]').forEach(function (field) {
+          field.value = tokens[field.dataset.token] ?? '';
+        });
+      }
       settings.freeUnits = parsed.freeUnits;
       settings.usage = null;
     } catch (e) {
@@ -493,7 +505,7 @@
     deadlineLabel.htmlFor = 'pf-hours';
     deadlineBlock.appendChild(deadlineLabel);
     refs.hoursInput = numberInput('pf-hours', {
-      min: 1, max: 720, step: 'any', inputMode: 'decimal',
+      min: 1, max: 728, step: 'any', inputMode: 'decimal',
       value: settings.hours, label: 'Deadline in hours from now'
     });
     refs.hoursInput.className = 'pf-input pf-hours-input';
@@ -518,7 +530,7 @@
     advanced.appendChild(summary);
     var advBody = el('div', 'pf-advanced-body');
     advBody.appendChild(refs.mode);
-    advBody.appendChild(el('p', 'pf-hint', 'Efficiency compares AA list prices at the same coverage. Subscription budget limits the share of your prepaid fees used by the sample.'));
+    advBody.appendChild(el('p', 'pf-hint', 'Efficiency favors lower subscription cost at equal coverage. A budget limits the share of prepaid fees attributed to this sample.'));
     advBody.appendChild(taskFieldset);
     advBody.appendChild(deadlineBlock);
 
@@ -540,15 +552,15 @@
     advBody.appendChild(floorsFieldset);
 
     var unitsFieldset = el('fieldset', 'pf-fieldset');
-    unitsFieldset.appendChild(el('legend', 'pf-legend', 'AA units per task'));
-    unitsFieldset.appendChild(el('p', 'pf-hint', '1.0 = one standard Artificial Analysis task. Larger tasks consume proportionally more allowance.'));
+    unitsFieldset.appendChild(el('legend', 'pf-legend', 'Work units per task'));
+    unitsFieldset.appendChild(el('p', 'pf-hint', 'Each unit uses the token profile above. Without one, a unit represents a benchmark task on Go or a local message on Plus.'));
     refs.unitInputs = [];
     DIFFICULTIES.forEach(function (difficulty, i) {
       var field = el('label', 'pf-mini-field', difficulty.label + ' units');
       field.htmlFor = 'pf-unit-' + i;
       var input = numberInput('pf-unit-' + i, {
         min: '0.01', max: 10000, step: 'any', inputMode: 'decimal',
-        value: settings.units[i], label: difficulty.label + ' AA units per task'
+        value: settings.units[i], label: difficulty.label + ' work units per task'
       });
       input.className = 'pf-input pf-mini-input';
       field.appendChild(input);
@@ -839,7 +851,7 @@
   }
   function syncHours(input, isChange) {
     var n = parseField(input);
-    if (n !== null) settings.hours = clamp(n, 1, 720);
+    if (n !== null) settings.hours = clamp(n, 1, 728);
     else if (isChange) input.value = String(settings.hours);
     if (isChange && n !== null) input.value = String(settings.hours);
   }
@@ -948,7 +960,7 @@
         if (hours !== null && hours > 0) {
           settings.hours = hours;
           refs.hoursInput.value = String(hours);
-          render();
+          document.dispatchEvent(new CustomEvent('pf-quota'));
         }
       });
     });
@@ -1001,10 +1013,10 @@
     refs.scenarioChip.classList.toggle('pf-chip-usage', !!settings.usage);
     var bundle = bundleLabel(lastOptions);
     var unpriced = (lastOptions.subscriptions || []).some(function (sub) {
-      return sub.provider === 'openai' && sub.plan !== 'free' && !sub.weekly_allowance_usd;
+      return sub.provider === 'openai' && sub.plan !== 'free' && !sub.weekly_allowance_usd &&
+        (sub.plan !== 'plus' || (lastOptions.tokens && !lastOptions.tokens.messages));
     });
     preview = previewPreference;
-    byId('budgetHorizon').hidden = preview;
     refs.basis.value = preview ? 'list' : 'budget';
     refs.preference.hidden = !preview;
     refs.budgetBlock.hidden = preview;
@@ -1346,7 +1358,8 @@
       var count = row.counts.reduce(function (sum, n) { return sum + n; }, 0);
       remaining -= count;
       var model = cached.models.find(function (m) { return m.id === row.id; });
-      return { id: row.id, name: row.name || row.id, count: count, counts: row.counts, score: model.score, unknown: model.capacity === null };
+      return { id: row.id, name: row.name || row.id, count: count, counts: row.counts, score: model.score,
+        unknown: model.capacity === null, estimated: model.estimated };
     }).sort(function (a, b) { return a.score - b.score; });
     if (remaining) rows.push({ name: 'Unassigned', count: remaining });
     var percents = splitPercentages(rows.map(function (row) { return row.count; }));
@@ -1358,7 +1371,8 @@
       if (row.id) {
         var provider = row.id.split('/')[0];
         var source = provider === 'openai' ? 'ChatGPT' : provider === 'opencode' ? 'OpenCode Free' : 'OpenCode Go';
-        name.appendChild(el('small', 'pf-model-sub', source + (row.unknown ? ' · quota unknown' : '')));
+        name.appendChild(el('small', 'pf-model-sub', source + (row.unknown ? ' · quota unknown' :
+          row.estimated ? ' · 5h estimate, weekly limit unknown' : '')));
       }
       line.appendChild(name);
       var track = el('div', 'pf-bar-track');
@@ -1440,7 +1454,7 @@
         }
         var capacitySettings = cloneSettings();
         if (settings.usage) capacitySettings.usage = window.ParetoCore.scopeUsage(settings.usage, lastOptions.subscriptions);
-        capacitySettings.listPreview = preview;
+        capacitySettings.preview = preview;
         var capacity = window.PFCapacity(lastSnapshot, lastOptions, capacitySettings);
         if (!capacity || !Array.isArray(capacity.models)) {
           throw new Error('The capacity engine returned no models.');
@@ -1465,7 +1479,7 @@
           throw new Error('The allocator returned no plans.');
         }
         cached.plans = plans.filter(function (plan) {
-          return plan && typeof plan === 'object' && finite(plan.cost) !== null;
+          return plan && (finite(plan.cost) !== null || (preview && plan.cost === null));
         });
         cached.plansKey = capacityKey;
       }
@@ -1483,14 +1497,14 @@
       // never drop work just to afford a higher-scoring model.
       var maxCovered = cached.plans.reduce(function (n, p) { return Math.max(n, p.covered); }, 0);
       var choices = cached.plans.filter(function (p) { return p.covered === maxCovered; });
-      choices.sort(function (a, b) { return a.cost - b.cost; });
+      choices.sort(function (a, b) { return (a.cost ?? Infinity) - (b.cost ?? Infinity); });
       refs.qualityRange.disabled = choices.length < 2;
       selected = choices[Math.round(qualityStep / 100 * (choices.length - 1))] || null;
       renderSplit(selected);
       if (selected && selected.covered) {
         refs.split.appendChild(el('p', 'pf-split-caption', 'Workload frontier · point ' +
           (cached.plans.indexOf(selected) + 1) + ' of ' + cached.plans.length +
-          ' · ' + fmtMoney(selected.cost) + ' AA list price · ' +
+          ' · ' + (selected.cost === null ? 'Cost unknown' : fmtMoney(selected.cost) + ' amortized') + ' · ' +
           (selected.quality / selected.covered).toFixed(1) + ' mean AA score'));
       }
       lastRenderKey = renderKey;
@@ -1515,12 +1529,17 @@
 
   // ---------- public entry points ----------
   parseScenarioHash();
+  window.PFSetHours = function (hours) {
+    settings.hours = hours;
+    if (refs.hoursInput) refs.hoursInput.value = String(hours);
+  };
   window.PFQuotaSettings = function () {
     return {usage: settings.usage, freeUnits: settings.freeUnits, hours: settings.hours, error: usageError};
   };
 
   window.PFScenarioHash = function () {
     var scenario = scenarioSettings();
+    if (lastOptions.tokens) scenario.tokens = lastOptions.tokens;
     if (preview) scenario.previewQuality = qualityStep;
     return SCENARIO_PREFIX + encodeURIComponent(JSON.stringify(scenario));
   };

@@ -24,6 +24,9 @@ const properties = {
     }
   },
   hours: {type: 'number', exclusiveMinimum: 0},
+  tokens: {type:'object', additionalProperties:false, description:'Per-unit token estimate; input excludes cached reads. Estimate messages for Plus.',
+    properties: Object.fromEntries(['input','output','cached','messages'].map(key =>
+      [key, {type:'integer', minimum:key === 'messages' ? 1 : 0}]))},
   previewQuality: {type: 'number', minimum: 0, maximum: 100},
   floors: numberTriple, units: numberTriple
 };
@@ -75,6 +78,14 @@ function anonymousWork(input) {
     return {tier, depends_on};
   });
   const work = {nodes};
+  if (input.tokens !== undefined) {
+    work.tokens = {};
+    for (const [key, count] of Object.entries(input.tokens)) {
+      if (!Object.hasOwn(properties.tokens.properties, key) || !Number.isSafeInteger(count) ||
+          count < properties.tokens.properties[key].minimum) throw new Error('Invalid token estimate');
+      work.tokens[key] = count;
+    }
+  }
   for (const key of ['hours', 'previewQuality', 'units', 'floors']) {
     const value = input[key];
     if (value === undefined) continue;

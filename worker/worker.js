@@ -153,7 +153,7 @@ function uncertaintySchema() {
 
 function horizonSchema() {
   return {
-    description: "5h | week | month | {days: N}",
+    description: "5h | day | week | month | {days: N}",
     oneOf: [
       { type: "string" },
       {
@@ -167,7 +167,7 @@ function horizonSchema() {
 
 const ALLOCATE_FIELDS = new Set([
   "counts", "units", "floors", "budget", "previewQuality", "hours", "freeUnits",
-  "subscriptions", "horizon", "usage_state",
+  "subscriptions", "horizon", "usage_state", "tokens",
 ]);
 const ALLOCATE_DEFAULTS = {
   counts: [10, 0, 2],
@@ -252,7 +252,7 @@ function validateAllocateRequest(input, snapshot, Core) {
       "a finite number between 0 and 100"
     );
   const hours = input.hours === undefined
-    ? ALLOCATE_DEFAULTS.hours
+    ? (input.horizon === undefined ? ALLOCATE_DEFAULTS.hours : Core.parseHorizon(input.horizon).days * 24)
     : allocateNumber(input.hours, "hours", function (n) { return n > 0; }, "a finite number > 0");
   let freeUnits = null;
   if (input.freeUnits !== undefined && input.freeUnits !== null) {
@@ -378,7 +378,7 @@ function allocateWorkload(input) {
     input = {...settings, counts: work.counts};
   }
   const validated = validateAllocateRequest(input, __SNAPSHOT__, Core);
-  const listPreview = !validated.budgetProvided;
+  const preview = !validated.budgetProvided;
   const publicSettings = {
     counts: validated.counts,
     units: validated.units,
@@ -387,9 +387,10 @@ function allocateWorkload(input) {
     hours: validated.hours,
     freeUnits: validated.freeUnits,
   };
-  if (listPreview) publicSettings.previewQuality = validated.previewQuality;
+  if (preview) publicSettings.previewQuality = validated.previewQuality;
+  if (input.tokens !== undefined) publicSettings.tokens = input.tokens;
   const settings = Object.assign({}, publicSettings, { usage: validated.usage });
-  if (listPreview) settings.listPreview = true;
+  settings.preview = preview;
   const capacity = globalThis.PFCapacity(__SNAPSHOT__, validated.options, settings);
   if (!capacity || !Array.isArray(capacity.models)) {
     throw new Error("PFCapacity failed to return models");
@@ -406,7 +407,7 @@ function allocateWorkload(input) {
   const frontier = plans.map(({cost, quality, covered}) => ({cost, quality, covered}));
   let plan = null;
   let next = null;
-  if (listPreview) {
+  if (preview) {
     let maxCovered = 0;
     plans.forEach(function (candidate) {
       if (!candidate || typeof candidate !== "object") return;
@@ -418,7 +419,7 @@ function allocateWorkload(input) {
       return candidate && typeof candidate === "object" &&
         candidate.covered === maxCovered;
     });
-    choices.sort(function (a, b) { return a.cost - b.cost; });
+    choices.sort(function (a, b) { return (a.cost ?? Infinity) - (b.cost ?? Infinity); });
     const choiceIndex = choices.length
       ? Math.round(validated.previewQuality / 100 * (choices.length - 1))
       : -1;
@@ -446,13 +447,14 @@ function allocateWorkload(input) {
     if (next) delete next.assignments;
   }
   return {
-    basis: listPreview ? "list" : "subscription",
+    basis: "subscription",
     settings: publicSettings,
     plan: plan,
     next: next,
     frontier: frontier,
     selected_index: selectedIndex >= 0 ? selectedIndex : null,
-    conditional: plan.rows.some(row => !Number.isFinite(row.capacity)),
+    conditional: plan.rows.some(row => !Number.isFinite(row.capacity) ||
+      capacity.models.some(model => model.id === row.id && model.estimated)),
     dag,
     notes: Array.isArray(capacity.notes) ? capacity.notes : [],
     scenario_url: allocateScenarioUrl(
@@ -477,6 +479,14 @@ const usageStateSchema = {
   additionalProperties: false,
 };
 
+const tokenSchema = {
+  type: "object", additionalProperties: false,
+  description: "Estimated tokens per work unit. Input excludes cached reads. Include estimated messages per unit for Plus capacity.",
+  properties: {
+    input: {type:"integer", minimum:0}, output: {type:"integer", minimum:0},
+    cached: {type:"integer", minimum:0}, messages: {type:"integer", minimum:1}
+  }
+};
 const MCP_TOOLS = [
   {
     name: "subscription_catalog",
@@ -487,13 +497,17 @@ const MCP_TOOLS = [
   {
     name: "rank_models",
     description:
-      "Rank models available through the supplied subscription bundle by effective amortized USD cost per Artificial Analysis task over a horizon. Returns models (with frontier_probability), Pareto frontier, modeled uncertainty band and summary.",
+      "Rank subscribed models by effective cost per work unit and quality. Only models estimated to cover workUnits before the deadline enter the frontier. Returns coverage, capacity ranges, frontier probabilities and a sensitivity band.",
     inputSchema: {
       type: "object",
       properties: {
         subscriptions: subscriptionSchema(),
         horizon: horizonSchema(),
         uncertainty: uncertaintySchema(),
+        hours: {type:"number", exclusiveMinimum:0},
+        workUnits: {type:"number", exclusiveMinimum:0},
+        tokens: tokenSchema,
+        usage_state: usageStateSchema,
       },
       additionalProperties: false,
     },
@@ -532,7 +546,7 @@ const MCP_TOOLS = [
   {
     name: "allocate_workload",
     description:
-      "Infer a DAG locally from one request. Submit anonymous nodes, selected subscriptions and only sanitized provider windows from the plugin. Keep labels, prompts, logs and credentials local. Omit budget for maximum coverage at AA list prices. Show assignments, quota assumptions and frontier position. Dispatch only dag.ready_now; dag.deferred requires a fresh plan after quota changes. Replan unfinished nodes after each wave.",
+      "Infer a DAG locally from one request. Submit anonymous nodes, selected subscriptions and only sanitized provider windows from the plugin. Keep labels, prompts, logs and credentials local. Omit budget for maximum coverage at effective subscription costs. Show assignments, quota assumptions and frontier position. Dispatch only dag.ready_now; dag.deferred requires a fresh plan after quota changes. Replan unfinished nodes after each wave.",
     inputSchema: {
       type: "object",
       required: ["nodes", "subscriptions"],
@@ -553,7 +567,7 @@ const MCP_TOOLS = [
           items: { type: "number", exclusiveMinimum: 0 },
           minItems: 3,
           maxItems: 3,
-          description: "AA units per task for each difficulty (default [1,1,1])",
+          description: "Work units per task for each difficulty (default [1,1,1]). The token profile sizes one unit.",
         },
         floors: {
           type: "array",
@@ -565,14 +579,15 @@ const MCP_TOOLS = [
         budget: {
           type: "number",
           minimum: 0,
-          description: "Amortized USD budget cap for subscription-budget planning. Omit for an AA list-price preview without a dollar budget; when provided, previewQuality is rejected.",
+          description: "Optional amortized USD cap. When provided, previewQuality is rejected.",
         },
         previewQuality: {
           type: "number",
           minimum: 0,
           maximum: 100,
-          description: "Efficiency-to-quality slider position for list-price preview (0 = cheapest plan at best coverage, 100 = highest quality at best coverage; default 0). Only valid when budget is omitted.",
+          description: "0 = cheapest plan at best coverage, 100 = highest quality at best coverage. Only valid when budget is omitted.",
         },
+        tokens: tokenSchema,
         hours: {
           type: "number",
           exclusiveMinimum: 0,
@@ -581,7 +596,7 @@ const MCP_TOOLS = [
         freeUnits: {
           type: ["number", "null"],
           minimum: 0,
-          description: "Assumed AA units per free subscription. Unknown limits are conditional in preview and excluded in budget mode.",
+          description: "Assumed work units per free subscription. Unknown limits are conditional in preview and excluded in budget mode.",
         },
         subscriptions: allocationSubscriptions,
         horizon: horizonSchema(),
@@ -663,7 +678,7 @@ function handleMcpMessage(message) {
             validateAllocationSubscriptions(args.subscriptions);
             data = allocateWorkload(args);
           } else if (name === "rank_models") {
-            data = ParetoCore.rankModels(__SNAPSHOT__, args);
+            data = ParetoCore.accessibleRank(__SNAPSHOT__, args);
           } else if (name === "plan_usage") {
             data = ParetoCore.planUsage(__SNAPSHOT__, args);
           } else if (name === "route_task") {
@@ -746,7 +761,7 @@ async function handleApiRankPlan(request, pathname) {
       pathname === "/api/v1/allocate"
         ? allocateWorkload(body)
         : pathname === "/api/v1/rank"
-          ? ParetoCore.rankModels(__SNAPSHOT__, body)
+          ? ParetoCore.accessibleRank(__SNAPSHOT__, body)
           : pathname === "/api/v1/route"
             ? ParetoCore.routeTask(__SNAPSHOT__, body)
             : ParetoCore.planUsage(__SNAPSHOT__, body);

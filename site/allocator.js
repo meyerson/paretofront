@@ -869,5 +869,23 @@
     return emitted;
   }
 
-  root.PFAllocate = PFAllocate;
+  root.PFAllocate = function (models, settings) {
+    if (!Array.isArray(models) || !models.some(function (m) { return m && m.unknown; })) {
+      return PFAllocate(models, settings);
+    }
+    // Conditional capacity may fill gaps, never displace a known full plan.
+    var known = models.filter(function (m) { return !m.unknown; });
+    var priced = PFAllocate(known, settings);
+    var covered = priced[priced.length - 1].covered;
+    var byId = new Map(models.map(function (m) { return [m.id, m]; }));
+    var fallback = PFAllocate(models, settings).filter(function (plan) {
+      return plan.covered > covered;
+    });
+    fallback.forEach(function (plan) {
+      plan.rows.forEach(function (row) {
+        if (byId.get(row.id).unpriced) row.cost = plan.cost = null;
+      });
+    });
+    return priced.concat(fallback);
+  };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

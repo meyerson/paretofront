@@ -39,7 +39,27 @@ const exhausted = await post('/api/v1/allocate', {...workload, usage_state: {
 check(!exhausted.plan?.covered, 'Allocated exhausted quota');
 check(exhausted.scenario_url === api.scenario_url, 'Usage leaked into scenario');
 const plus = {...workload, subscriptions: [{provider: 'openai', plan: 'plus'}], freeUnits: 100};
-check(!(await post('/api/v1/allocate', plus)).plan.covered, 'Free quota applied to paid Plus');
+const plusPlan = await post('/api/v1/allocate', plus);
+check(plusPlan.plan.covered && plusPlan.conditional && plusPlan.plan.cost > 0 &&
+  plusPlan.plan.cost === (await post('/api/v1/allocate', {...plus, freeUnits:0})).plan.cost,
+  'Plus must use estimated capacity independently of assumed free quota');
+const rankPlus = (hours, extra = {}) => post('/api/v1/rank', {
+  subscriptions: plus.subscriptions, hours, workUnits:500, ...extra
+});
+const astra = result => result.models.find(row => row.model_id === 'openai/gpt-6-3-astra');
+for (const [hours, windows] of [[5,1],[10,2],[24,5]]) {
+  const rank = await rankPlus(hours);
+  const model = astra(rank);
+  check(model.capacity_range[0] === 18 * windows && model.capacity_range[1] === 150 * windows,
+    'Incorrect Plus deadline boundary');
+  check(model.coverage < 1 && !model.on_frontier && rank.frontier.every(row => row.feasible),
+    'Partial capacity displaced feasible models');
+}
+const tokens = {input:1000, cached:200, output:100};
+check(astra(await rankPlus(5, {tokens})).cost === null, 'Inferred Plus allowance from token prices');
+check(astra(await rankPlus(5, {tokens:{...tokens,messages:2}})).capacity_range[1] === 75,
+  'Plus should use explicit message count');
+await post('/api/v1/allocate', {...plus, tokens:{...tokens,private:'text'}}, 400);
 const priced = await post('/api/v1/allocate', {
   ...plus, subscriptions: [{...plus.subscriptions[0], weekly_allowance_usd: 250}]
 });
@@ -56,7 +76,7 @@ await post('/api/v1/allocate', {...workload, counts: [-1, 0, 2]}, 400);
 console.log('Workload HTTP/MCP, quota, privacy and validation passed');
 const preview = {subscriptions: plus.subscriptions, counts: workload.counts};
 const best = await post('/api/v1/allocate', preview);
-check(api.basis === 'subscription' && best.basis === 'list' && best.conditional, 'Wrong pricing basis');
+check(api.basis === 'subscription' && best.basis === 'subscription' && best.conditional, 'Wrong pricing basis');
 check(best.plan.covered === 12 && best.plan.rows.every(row => row.id.startsWith('openai/')), 'Plus missing');
 const point = best.frontier[best.selected_index];
 check(['cost', 'covered', 'quality'].every(key => point[key] === best.plan[key]), 'Wrong frontier position');

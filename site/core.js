@@ -25,6 +25,7 @@
 
   var HORIZON_PRESETS = {
     '5h': { key: '5h', label: '5 hours', days: 5 / 24 },
+    day: { key: 'day', label: 'Day', days: 1 },
     week: { key: 'week', label: 'Week', days: 7 },
     month: { key: 'month', label: 'Month', days: DAYS_PER_MONTH }
   };
@@ -65,7 +66,7 @@
           return { key: 'custom', label: formatDays(parsedDays), days: parsedDays };
         }
       }
-      fail("Unknown horizon '" + input + "'. Use 5h, week, month, or {\"days\": N}.");
+      fail("Unknown horizon '" + input + "'. Use 5h, day, week, month, or {\"days\": N}.");
     }
     if (typeof input === 'number') {
       if (input > 0 && isFinite(input)) {
@@ -416,7 +417,7 @@
     var xMax = -Infinity;
     rows.forEach(function (row, index) {
       var unknownAllowance = !!(row.extra && row.extra.unknown_allowance) || row.binding_cap === 'unknown_allowance';
-      var unmetered = !unknownAllowance && (row.allowance_usd === null || row.binding_cap === 'free_plan');
+      var unmetered = !row.range && !unknownAllowance && (row.allowance_usd === null || row.binding_cap === 'free_plan');
       var assumed = row.binding_cap === 'assumed_1:1';
       var sigma = unmetered ? 0 : Math.sqrt(
         cfg.sigma_log_cost * cfg.sigma_log_cost +
@@ -425,8 +426,9 @@
       sigmas[index] = sigma;
       if (unmetered || !(row.cost_raw > 0)) return;
       var pointCost = row.cost_raw;
-      xMin = Math.min(xMin, pointCost * Math.exp(-UNCERTAINTY_DOMAIN_SIGMAS * sigma));
-      xMax = Math.max(xMax, pointCost * Math.exp(UNCERTAINTY_DOMAIN_SIGMAS * sigma));
+      var spread = row.range ? Math.sqrt(row.range[1] / row.range[0]) : 1;
+      xMin = Math.min(xMin, pointCost * Math.exp(-UNCERTAINTY_DOMAIN_SIGMAS * sigma) / spread);
+      xMax = Math.max(xMax, pointCost * Math.exp(UNCERTAINTY_DOMAIN_SIGMAS * sigma) * spread);
     });
     if (!(isFinite(xMin) && isFinite(xMax) && xMin > 0)) {
       xMin = 1e-4;
@@ -460,6 +462,8 @@
     }
 
     for (var d = 0; d < draws; d++) {
+      // The same task complexity affects all models in the Plus pool.
+      var complexity = null;
       for (var m = 0; m < count; m++) {
         var u1 = 1 - rng(); // (0, 1] avoids log(0)
         var u2 = rng();
@@ -474,6 +478,16 @@
         }
         var unmeteredDraw = rows[m].binding_cap === 'free_plan';
         var point = Math.max(rows[m].cost_raw, 1e-12);
+        var range = rows[m].range;
+        if (range) {
+          if (complexity === null) complexity = rng();
+          var units = range[0] * Math.pow(range[1] / range[0], complexity);
+          if (units < rows[m].workUnits) {
+            sampledCost[m] = Infinity;
+            continue;
+          }
+          point = rows[m].subscription_fee_usd / units;
+        }
         sampledCost[m] = unmeteredDraw ? 0 : point * Math.exp(sigmas[m] * zCost);
       }
       order.sort(compareSampled);
@@ -589,20 +603,63 @@
       provider_name: row.provider_name,
       plan: row.plan,
       plan_name: row.plan_name,
-      cost: round(row._publicCost !== undefined ? row._publicCost : row.cost_raw, 4),
+      cost: row._publicCost !== undefined ? row._publicCost : round(row.cost_raw, 4),
       intelligence: round(row.intelligence, 2)
     };
   }
 
-  function rankModels(snapshot, options, eligibleIds) {
+  function accessibleRank(snapshot, options, capacity) {
+    options = options || {};
+    var hours = options.hours === undefined ? parseHorizon(options.horizon).days * 24 : options.hours;
+    var workUnits = options.workUnits === undefined ? 1 : options.workUnits;
+    if (!Number.isFinite(hours) || hours <= 0) fail('hours must be positive');
+    if (!Number.isFinite(workUnits) || workUnits <= 0) fail('workUnits must be positive');
+    options = Object.assign({}, options, {horizon: {days: hours / 24}});
+    capacity = capacity || root.PFCapacity(snapshot, options, {
+      preview: true, hours: hours, usage: options.usage_state, freeUnits: options.freeUnits
+    });
+    var byId = new Map(capacity.models.map(function (model) { return [model.id, model]; }));
+    var result = rankModels(snapshot, options, byId, workUnits);
+    result.workUnits = workUnits;
+    result.notes = capacity.notes;
+    result.basis = 'subscription';
+    return result;
+  }
+
+  function rankModels(snapshot, options, eligibleIds, workUnits) {
     options = options || {};
     var built = buildRawRows(snapshot, options);
     if (eligibleIds) {
       built.rows = built.rows.filter(function (row) { return eligibleIds.has(row.model_id); });
     }
-    var frontierRaw = paretoMark(built.rows, function (row) { return row.cost_raw; });
-    var uncertainty = analyzeUncertainty(built.rows, options.uncertainty);
+    if (workUnits) built.rows.forEach(function (row) {
+      var model = eligibleIds.get(row.model_id);
+      var available = model.capacity === null ? null : model.capacity / model.burn;
+      row.cost_raw = available === null && row.subscription_monthly_usd > 0 ? null : model.cost;
+      row.extra.available_units = round(available, 6);
+      row.extra.coverage = available === null ? null : Math.min(1, available / workUnits);
+      row.extra.feasible = available === null ? null : available + 1e-8 >= workUnits;
+      row.extra.capacity_range = model.range || null;
+      row.extra.conditional = available === null || !!model.estimated;
+      if (model.binding) row.binding_cap = model.binding;
+      if (model.usable_usd !== undefined) row.allowance_usd = model.usable_usd;
+      if (model.range) {
+        row.range = model.range;
+        row.workUnits = workUnits;
+        row.binding_cap = '5h';
+        row.allowance_source = 'Plus local message estimate; weekly limit unknown';
+        delete row.extra.unknown_allowance;
+      }
+    });
+    var feasible = built.rows.filter(function (row) { return !workUnits || row.extra.feasible; });
+    var frontierRaw = paretoMark(feasible, function (row) { return row.cost_raw; });
+    var uncertainty = analyzeUncertainty(built.rows.filter(function (row) {
+      return !workUnits || row.extra.feasible || (row.range && row.range[1] >= workUnits);
+    }), options.uncertainty);
     built.rows.forEach(function (row) {
+      if (workUnits && !row.extra.feasible && uncertainty.probabilities[row.model_id] === undefined) {
+        uncertainty.probabilities[row.model_id] = 0;
+      }
       row.frontier_probability = uncertainty.probabilities[row.model_id];
     });
     var sorted = built.rows.slice().sort(function (a, b) {
@@ -610,11 +667,12 @@
     });
     var models = sorted.map(function (row) {
       var pub = publicRow(row);
+      if (workUnits) pub.cost = row.cost_raw;
       row._publicCost = pub.cost;
       return pub;
     });
     var frontier = frontierRaw.map(function (row) {
-      return publicRow(row);
+      return models.find(function (model) { return model.model_id === row.model_id; });
     });
     var cheapest = frontierRaw[0] || null;
     var quality = frontierRaw[frontierRaw.length - 1] || null;
@@ -1410,6 +1468,7 @@
   root.ParetoCore = {
     scopeUsage: scopeUsage,
     listPriceView: listPriceView,
+    accessibleRank: accessibleRank,
     WEEKS_PER_MONTH: WEEKS_PER_MONTH,
     DAYS_PER_MONTH: DAYS_PER_MONTH,
     HORIZON_PRESETS: HORIZON_PRESETS,

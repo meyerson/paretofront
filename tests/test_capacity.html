@@ -58,7 +58,10 @@
   }
   function rowShapeOk(models) {
     return Array.isArray(models) && models.every(function (row) {
-      return Object.keys(row).sort().join(',') === 'burn,capacity,cost,id,name,pool,score';
+      var fields = row.pool.startsWith('opencode-go:')
+        ? 'binding,burn,capacity,cost,id,name,pool,score,usable_usd'
+        : 'burn,capacity,cost,id,name,pool,score';
+      return Object.keys(row).sort().join(',') === fields;
     });
   }
   function resultShapeOk(result) {
@@ -217,11 +220,12 @@
     check('go shared pool: returned rows are exactly the floor-eligible ranked Go rows',
       !!go && go.models.length === eligibleRanked.length &&
       eligibleRanked.every(function (row) { return !!goById[row.model_id]; }));
-    check('go shared pool: cost matches rankModels within 0.000051 for all eligible rows',
-      !!go && go.models.length > 0 && go.models.every(function (row) {
-        var ranked = rankedById[row.id];
-        return !!ranked && typeof ranked.cost === 'number' &&
-          Math.abs(row.cost - ranked.cost) <= COST_TOL;
+    check('go shared pool: cost uses the exact settings.hours fee and available capacity',
+      !!go && go.models.length > 0 && goCapacity !== null && go.models.every(function (row) {
+        var provider = snapshot.catalog.providers.find(function (item) { return item.id === 'opencode-go'; });
+        var plan = provider.plans.find(function (item) { return item.id === 'go'; });
+        var fee = plan.monthly_usd * (goSettings.hours / 24) / window.ParetoCore.DAYS_PER_MONTH;
+        return eq(row.cost, fee * row.burn / goCapacity);
       }));
     check('go shared pool: burn equals aa_list_cost_per_task / allowance_usd for all eligible rows',
       !!go && go.models.length > 0 && go.models.every(function (row) {
@@ -303,24 +307,24 @@
     var openaiOpts = { horizon: 'week', as_of: AS_OF, subscriptions: openaiSubs };
 
     var unknownOpts = { horizon: 'week', as_of: AS_OF, subscriptions: [{provider:'openai', plan:'pro-200'}] };
-    var preview = runCapacity('unknown quota preview', unknownOpts, settingsWith({listPreview:true}));
-    var goPreview = runCapacity('Go preview', goOpts, settingsWith({listPreview:true}));
-    check('preview compares both providers at measured AA prices', preview && goPreview &&
-      preview.models.length && goPreview.models.length && preview.models.concat(goPreview.models).every(function (row) {
-        var model = snapshot.models.find(function (m) { return m.model_id === row.id; });
-        return Math.abs(row.cost - model.aa_cost_per_task) < COST_TOL;
+    var preview = runCapacity('unknown quota preview', unknownOpts, settingsWith({preview:true}));
+    var goPreview = runCapacity('Go preview', goOpts, settingsWith({preview:true}));
+    check('preview preserves effective costs for known capacity', goPreview && go &&
+      goPreview.models.length === go.models.length && goPreview.models.every(function (row) {
+        var baseline = goById[row.id];
+        return !!baseline && eq(row.cost, baseline.cost);
       }));
-    check('preview preserves unknown capacity', preview && preview.models.every(function (row) {
-      return row.capacity === null && row.burn === 0;
+    check('preview preserves unknown capacity at zero effective cost', preview && preview.models.every(function (row) {
+      return row.capacity === null && row.burn === 0 && row.cost === 0 && row.unknown === true;
     }));
     check('budget mode excludes unknown paid capacity', runCapacity('budget', unknownOpts, settingsWith({})).models.length === 0);
     var blockedPreview = runCapacity('blocked preview', unknownOpts, settingsWith({
-      listPreview:true, usage:openaiUsage({used_pct:100, resets_at:RESET_5H}, {used_pct:0, resets_at:RESET_WEEK})
+      preview:true, usage:openaiUsage({used_pct:100, resets_at:RESET_5H}, {used_pct:0, resets_at:RESET_WEEK})
     }));
     check('known exhaustion overrides preview', blockedPreview && blockedPreview.models.length === 0);
     var freeOpts = { horizon:'week', subscriptions:[{provider:'opencode', plan:'free'}] };
-    check('free preview allows unknown quota', runCapacity('free preview', freeOpts, settingsWith({listPreview:true})).models.length > 0);
-    check('free preview respects explicit zero', runCapacity('zero free preview', freeOpts, settingsWith({listPreview:true,freeUnits:0})).models.length === 0);
+    check('free preview allows unknown quota', runCapacity('free preview', freeOpts, settingsWith({preview:true})).models.length > 0);
+    check('free preview respects explicit zero', runCapacity('zero free preview', freeOpts, settingsWith({preview:true,freeUnits:0})).models.length === 0);
 
     var openaiBaseline = runCapacity('openai baseline', openaiOpts, settingsWith({}));
     check('openai override: rows emitted without usage readings',

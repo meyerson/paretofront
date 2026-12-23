@@ -3,7 +3,7 @@ import {collect, detectedPlans} from './quota.mjs';
 import {createInterface} from 'node:readline';
 import worker from '../dist/worker.js';
 
-const metered = new Set(['allocate_workload', 'plan_usage', 'route_task']);
+const metered = new Set(['allocate_workload', 'plan_usage', 'route_task', 'rank_models']);
 
 async function dispatch(message) {
   if (message.method === 'tools/call' && metered.has(message.params?.name)) {

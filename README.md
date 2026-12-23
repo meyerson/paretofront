@@ -15,22 +15,27 @@ over the next 5 hours / week / month?*
 
 1. A static snapshot (`site/snapshot.json`, schema version 1) is built from
    live sources (see [Snapshot provenance](#snapshot-provenance)).
-2. `site/core.js` (`ParetoCore`) derives, per model and per subscription:
-   - the subscription fee prorated to the horizon,
-   - the usable allowance over that horizon (see [Formulas](#formulas-and-assumptions)),
-   - effective cost = `horizon_fee * aa_cost_per_task / horizon_allowance`.
-3. Models are sorted by effective cost; a model is on the frontier if no
-   cheaper model has >= its intelligence. The summary also reports the
-   cheapest frontier model, a sweet-spot pick, and the highest-intelligence
-   (quality) pick.
-4. `ParetoCore.rankModels` also runs a seeded Monte Carlo sensitivity analysis
-   over normal AA-index noise and log-normal effective-cost noise, returning
+2. `ParetoCore.accessibleRank` in `site/core.js` (behind `/api/v1/rank` and
+   MCP `rank_models`) derives, per model and per subscription:
+   - the subscription fee prorated to the exact `hours` deadline,
+   - usable planning-unit capacity by that deadline after current usage and
+     qualifying resets (see [Formulas](#formulas-and-assumptions)),
+   - effective subscription cost = `prorated_fee / usable_capacity`.
+3. Models with known capacity for `workUnits` are sorted by effective cost; a
+   model is on the frontier if no cheaper feasible model has >= its
+   intelligence. The summary also reports the cheapest frontier model, a
+   sweet-spot pick, and the highest-intelligence (quality) pick.
+4. `accessibleRank` also runs a seeded Monte Carlo sensitivity analysis over
+   normal AA-index noise and log-normal effective-cost noise, returning
    `frontier_probability` per model and a pointwise quantile band over the
-   frontier envelope. OpenAI rows without `weekly_allowance_usd` have unknown
-   allowance (null effective cost) and do not enter the deterministic frontier
-   or Monte Carlo; the legacy `sigma_log_assumed_allowance` parameter is
-   accepted but inactive. The [math page](https://paretofront.net/math.html)
-   documents the formulas and limits; see [Uncertainty](#uncertainty).
+   frontier envelope. ChatGPT Plus additionally samples its published local
+   message ranges with a log-uniform draw shared across the 5-hour pool. Paid
+   OpenAI rows without either a Plus local-message estimate or a
+   `weekly_allowance_usd` override have unknown allowance (null effective
+   cost) and do not enter the deterministic frontier or Monte Carlo; the
+   legacy `sigma_log_assumed_allowance` parameter is accepted but inactive.
+   The [math page](https://paretofront.net/math.html) documents the formulas
+   and limits; see [Uncertainty](#uncertainty).
 5. `ParetoCore.planUsage` adds time-indexed planning for long-running agents:
    pass a portable `usage_state` v1 object (allowance already spent, per
    `model_id`; see [`usage_state` v1](#usage_state-v1)) and `planned_tasks`
@@ -56,9 +61,10 @@ over the next 5 hours / week / month?*
    via the local collector and infers subscriptions. MCP `allocate_workload`
    requires anonymous DAG `nodes`; HTTP `/api/v1/allocate` alternatively
    accepts aggregate `counts`/`units`. There is no default budget: an omitted
-   budget uses `previewQuality` 0–100 (default 0) for the max-coverage
-   AA-list-price proxy; an explicit budget selects subscription-budget mode.
-   With local stdio, private usage and task content stay on the local machine.
+   budget uses `previewQuality` 0–100 (default 0) to choose among
+   maximum-coverage plans by effective subscription cost and quality; an
+   explicit budget caps amortized subscription cost. With local stdio, private
+   usage and task content stay on the local machine.
 
 ## OpenCode plugin
 
@@ -124,21 +130,43 @@ given): OpenCode Go `go` + Codex Pro `pro-200`, horizon `week`.
 ## Formulas and assumptions
 
 Horizons: `5h`, `week`, `month`, or `{"days": N}`.
-A month is `7 * 52/12 = 30.333` days; a week is 7 days.
+A month is `7 * 52/12 = 30.333` days; a week is 7 days. `accessibleRank`
+accepts `hours` (default `24 * horizon_days`), `workUnits` (default `1`), and
+an optional per-work-unit `tokens` estimate. The exact deadline determines
+both fee proration and usable capacity.
 
 ```
-horizon_fee_usd = monthly_usd * horizon_days / (7 * 52/12)
-effective_cost_per_task = horizon_fee_usd * aa_cost_per_task / horizon_allowance_usd
+prorated_fee_usd = monthly_usd * hours / (24 * (7 * 52/12))
+effective_cost_per_work_unit = prorated_fee_usd / usable_work_units
 ```
 
-- **OpenCode Go allowance** over the horizon is the minimum of the scaled
-  caps, with at least one window per cap:
-  - 5-hour cap: `20% of monthly allowance * max(1, days / (5/24))`
-  - weekly cap: `50% of monthly allowance * max(1, days / 7)`
-  - monthly cap: `100% of monthly allowance * max(1, days / 30.333)`
+For dollar-denominated capacity, `usable_work_units =
+usable_allowance_usd / unit_price_usd`, so the equivalent formula is
+`prorated_fee_usd * unit_price_usd / usable_allowance_usd`. Without `tokens`,
+unit price is the model's AA benchmark cost per task. An estimate such as
+`tokens: {"input":1000,"output":200,"cached":100,"messages":2}` instead
+prices each work unit from snapshot input, output and cache-read token prices.
+`input` excludes cached reads. There is no fixed token-to-AA-task or
+token-to-message conversion. `messages` is optional, but required to estimate
+Plus whenever `tokens` is supplied; without `tokens`, one unit is one AA task
+on Go and other dollar-metered rows, or one local-message proxy on Plus.
+
+- **OpenCode Go allowance** by the deadline is the minimum of the scaled
+  caps, with at least one estimated window per cap:
+  - 5-hour cap: `20% of monthly allowance * max(1, ceil(hours / 5))`
+  - weekly cap: `50% of monthly allowance * max(1, ceil(hours / 168))`
+  - monthly cap: `100% of monthly allowance * max(1, ceil(hours / (24 * 30.333)))`
   - The binding cap is returned as `binding_cap` (`5h` / `weekly` / `monthly`).
-- **Codex / OpenAI paid plans** have an unpublished dollar allowance. Without
-  a `weekly_allowance_usd` override the allowance is unknown
+  - With provider reset times, only resets strictly before the deadline count;
+    the deadline is exclusive. Current usage and reserves reduce capacity.
+- **ChatGPT Plus** uses published model-specific local-message ranges per
+  shared 5-hour window. Point capacity uses the geometric midpoint of each
+  range, divided by `messages` per work unit. Uncertainty sampling draws
+  log-uniformly between the endpoints with one draw shared across Plus models
+  in the 5-hour pool. The weekly cap is unknown and is never inferred by
+  repeating the 5-hour range or from the subscription fee.
+- **Other Codex / OpenAI paid plans** have an unpublished dollar allowance.
+  Without a `weekly_allowance_usd` override the allowance is unknown
   (`binding_cap = "unknown_allowance"`, effective cost `null`); it is never
   inferred 1:1 from the subscription fee. An explicit `weekly_allowance_usd`
   supplies a separate user-defined dollar model (`binding_cap =
@@ -172,9 +200,10 @@ memory), then read the model frontier. Workload controls are collapsed under
 **Advanced: simulate a workload or inspect a router plan**. The routine,
 moderate and complex sliders rebalance the same sample, keeping total work
 fixed. Bars show each model’s share by difficulty; teal rings mark allocated
-models on the frontier. Leave the budget empty (the default) to use the
-efficiency–quality slider as a max-coverage AA-list-price preview; enter an
-explicit budget for subscription-budget planning.
+models on the frontier. Leave the budget empty (the default) to maximize
+coverage at effective subscription cost and use the efficiency–quality slider
+to choose among maximum-coverage plans; enter an explicit budget to cap
+amortized subscription cost.
 
 Ask your assistant to **use ParetoFront to plan this job**. The OpenCode skill
 has the existing host router handle the single request itself: decompose it
@@ -193,33 +222,35 @@ share `site/capacity.js` and `site/allocator.js`.
   defaults to 0). Each difficulty has an editable AA Index quality floor
   (defaults 32 / 38 / 43, recalibrated for AA 5.1 vs prior 35 / 42 / 47 —
   both Kimi K3.1 Pro and MiniMax M4 scored 47 before and 43 under 5.1) and
-  editable **AA units** per task (default 1.0 = one standard Artificial
-  Analysis task). Units scale cost and quota use. There is no default dollar
-  budget: an omitted `budget` uses `previewQuality` 0–100 (default 0) for the
-  max-coverage AA-list-price proxy; an explicit `budget` selects
-  subscription-budget mode. For metered plans, each unit consumes
-  `AA list cost / horizon allowance` of the pool and costs that fraction of
-  the horizon fee.
+  editable work units per task (default 1.0). Without `tokens`, one unit is one
+  standard AA task on dollar-metered rows or one local-message proxy on Plus;
+  the optional per-unit token estimate follows [Formulas](#formulas-and-assumptions).
+  Units scale cost and quota use. There is no default dollar budget: an omitted
+  `budget` uses `previewQuality` 0–100 (default 0) to choose among
+  maximum-coverage plans by effective subscription cost and quality; an
+  explicit `budget` caps amortized subscription cost. For dollar-metered plans,
+  each unit consumes `unit_price / usable_allowance` of the shared pool and
+  costs that fraction of the prorated fee.
 - **Amortized budget, not cash:** when an explicit budget is provided, it caps
   a plan's amortized cost — the horizon subscription fee spread over planned
   tasks and allowance. The subscriptions are prepaid, marginal tasks inside
   an allowance cost $0 cash, and the planner never buys anything; raising the
   budget only lets the accounting cost of work climb toward pricier or scarcer
   quota.
-- **Deadline:** the deadline in hours limits how much subscription quota is
-  available before it. Shorter deadlines shrink fast-reset (5-hour / weekly)
-  windows; provider reset times before the deadline are counted, or a pro-rata
-  refresh scenario is assumed when resets are unknown. It does **not** cap
-  execution runtime and does not change the selected amortization horizon.
-- **Unknown and free quotas:** by default the website compares efficiency
-  using AA list prices across providers, without requiring a dollar budget.
-  An omitted budget in the API or MCP `allocate_workload` uses the same
-  list-price preview (`previewQuality`, default 0). The cost–quality slider
-  moves between plans with the best available coverage. This assumes enough
-  capacity on plans with unknown quotas, subject to known exhaustion.
-  **Subscription budget** mode requires `weekly_allowance_usd` for paid
-  ChatGPT. Free plans require explicit `Assumed free units` (`freeUnits`) for
-  subscription budgeting. Neither fees nor percentages imply a dollar quota.
+- **Deadline:** `hours` determines both subscription-fee proration and usable
+  capacity. Shorter deadlines shrink fast-reset (5-hour / weekly) windows.
+  Only provider resets strictly before the deadline count; a reset exactly at
+  the deadline contributes nothing. When resets are unknown, the estimate uses
+  ceiling-counted fresh windows. The deadline does **not** cap execution
+  runtime.
+- **Unknown and free quotas:** every allocation uses effective subscription
+  cost. With no budget, unknown paid capacity may be used only in a clearly
+  conditional fallback plan, subject to provider-reported exhaustion; it is
+  not assigned an AA list price or treated as known feasible capacity. An
+  explicit budget requires known capacity, so paid ChatGPT plans other than
+  Plus local-message estimates require `weekly_allowance_usd`. Free plans
+  require explicit `Assumed free units` (`freeUnits`) for budgeted planning.
+  Neither fees nor percentages imply a dollar quota.
 - **Objective and approximation:** plans respect floors, shared-pool
   capacities, DAG dependencies and (when given) the budget. The search
   maximizes **coverage** first (tasks assigned), then summed AA scores (once
@@ -233,9 +264,9 @@ share `site/capacity.js` and `site/allocator.js`.
   endpoints; quota-aware assistant routing runs locally through the local
   stdio MCP server.
 
-The model chart defaults to AA list prices across all providers. Switch to
-Subscription cost to compare priced plans. The chart switch does not change
-the planner's budget or list-price preview.
+The chart and planner use the same effective subscription costs. Only models
+with enough estimated capacity for `workUnits` can join the point frontier.
+See the [worked example](https://paretofront.net/math.html#coverage).
 
 ## Uncertainty
 
@@ -253,9 +284,9 @@ the planner's budget or list-price preview.
 Each draw samples `I_m ~ Normal(I_m, sigma_intelligence^2)` and
 `C_m ~ LogNormal(ln c_m, sigma_eff^2)`, marks the nondominated set, and
 accumulates `probabilities[model_id]` (`frontier_probability` on each row).
-Rows with unknown allowance (OpenAI without `weekly_allowance_usd`, effective
-cost `null`) are excluded: they receive `frontier_probability = 0` and do not
-contribute to the band. The band sweeps 121 log-spaced cost budgets from `min c
+Plus capacity uses a shared log-uniform draw across model-specific ranges.
+Unknown capacity and draws with insufficient coverage are excluded.
+The band sweeps 121 log-spaced cost budgets from `min c
 * exp(-2 sigma_eff)` to `max c * exp(+2 sigma_eff)`: at each budget `x`, the
 envelope is `Y_s(x) = max { I_m^s : C_m^s <= x }`, and the low/median/high
 curves are the pointwise empirical quantiles across draws (grid points with no
@@ -626,7 +657,7 @@ Use local stdio for private quota and task fields.
 | Tool | Arguments | Mirrors |
 | --- | --- | --- |
 | `subscription_catalog` | — | `GET /api/v1/catalog` |
-| `rank_models` | `subscriptions`, `horizon`, optional `uncertainty` | `POST /api/v1/rank` |
+| `rank_models` | `subscriptions`, `horizon` or `hours`, optional `workUnits`, `tokens`, `usage_state`, `uncertainty` | `POST /api/v1/rank` |
 | `plan_usage` | `subscriptions`, `horizon`, `as_of`, `usage_state`, `planned_tasks` | `POST /api/v1/plan` |
 | `allocate_workload` | **`nodes`**, `units`, `floors`, `budget` or `previewQuality`, `hours`, `freeUnits`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/allocate` |
 | `route_task` | `task`, `quality_floor`, `task_units` / `task_tokens`, `subscriptions`, `horizon`, `usage_state` | `POST /api/v1/route` |

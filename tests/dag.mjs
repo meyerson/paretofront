@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import worker from '../dist/worker.js';
 
 function check(condition, message) {
@@ -82,9 +83,13 @@ check(afterReset.plan.covered === 4 && same(afterReset.dag.ready_now, []) &&
   same(afterReset.dag.deferred, [2]), 'Do not dispatch work relying on a future quota reset');
 // Choose a remaining allowance that fits one sibling but not both.
 const siblings = [{tier: 0, depends_on: []}, {tier: 0, depends_on: []}];
-const baseline = toolData(await callAllocate({subscriptions, nodes: siblings}));
+const snapshot = JSON.parse(await readFile(
+  new URL('../site/snapshot.json', import.meta.url), 'utf8'));
+const unitCost = Math.min(...snapshot.models.filter(model =>
+  model.model_id.startsWith('openai/') && model.intelligence >= 32
+).map(model => model.aa_cost_per_task));
 const shared = toolData(await callAllocate({
-  subscriptions: [{...subscriptions[0], weekly_allowance_usd: baseline.plan.cost * 0.75}],
+  subscriptions: [{...subscriptions[0], weekly_allowance_usd: unitCost * 1.5}],
   nodes: siblings, hours: 2, usage_state: {version: 1, subscriptions: {'openai/plus': {
     source: 'provider', observed_at: '2026-01-01T00:00:00Z',
     windows: {week: {used_pct: 0, resets_at: '2026-01-01T01:00:00Z'}}

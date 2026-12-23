@@ -4,20 +4,22 @@
  * Pool-capacity table for a downstream solver, built on ParetoCore rows
  * (load site/core.js first). `options` is the ParetoCore.rankModels shape
  * (subscriptions, horizon, reserve_fraction, ...). `settings` may carry
- * {counts, floors, units, budget, hours, usage, freeUnits}; usage is a
- * usage_state v1 object. hours is the deadline duration used for window/reset
- * accounting; fee amortization follows options.horizon (core costing).
+ * {counts, floors, units, budget, hours, usage, freeUnits, preview}; usage is
+ * a usage_state v1 object. hours is the deadline duration used for window/reset
+ * accounting and fee prorating; options.horizon supplies hours when omitted.
  *
- * Each model row is exactly {id, name, pool, score, cost, burn, capacity}:
+ * Each model row has {id, name, pool, score, cost, burn, capacity}:
  *   score    AA Intelligence Index
- *   cost     amortized dollars per AA unit (fee * AA cost / allowance)
- *   burn     pool units per AA unit (AA cost / allowance)
+ *   cost     prorated subscription fee / (capacity / burn)
+ *   burn     pool units per planning unit
  *   capacity shared pool units available by the deadline (same per pool)
  * Pool units are horizon-allowance fractions for metered plans (Go monthly
- * allowances normalized per model, OpenAI weekly-override dollars), and AA
- * units for actual $0 free subscriptions when settings.freeUnits is
- * supplied (burn is 1 there and cost is $0). In listPreview mode all
- * models use AA prices and unpriced plans have unknown capacity.
+ * allowances normalized per model, OpenAI weekly-override dollars), 5-hour
+ * windows for ChatGPT Plus, and planning units for actual $0 free
+ * subscriptions when settings.freeUnits is supplied. One planning unit
+ * proxies one local message on Plus; rows include an estimated message range.
+ * settings.preview conditionally includes unknown quotas as zero-cost,
+ * zero-burn, null-capacity placeholders marked unknown:true.
  *
  * Unknown allowances are excluded by default (never inferred from fees).
  * Provider window percentages/resets win over local maps; with no reset
@@ -29,6 +31,17 @@
   'use strict';
 
   var DAY_MS = 86400000;
+  // Estimated local messages per 5h window; see https://learn.chatgpt.com/docs/pricing.
+  var PLUS_MESSAGE_LIMITS = {
+    'gpt-6-3-astra': [18, 150],
+    'gpt-6-2-astra': [6, 50],
+    'gpt-6-2-sol': [17, 180],
+    'gpt-6-astra': [5, 45],
+    'gpt-6-1-sol': [15, 160],
+    'gpt-6-1-terra': [35, 285],
+    'gpt-6-sol': [15, 150],
+    'gpt-6-luna': [350, 3000]
+  };
 
   function fail(message) {
     throw new Error(message);
@@ -325,8 +338,11 @@
     }
     function resetCount(resetMs, deadlineMs, windowDays) {
       if (resetMs === null || deadlineMs === null) return null;
-      if (resetMs > deadlineMs) return 0;
-      return 1 + Math.floor((deadlineMs - resetMs) / (windowDays * DAY_MS));
+      if (resetMs >= deadlineMs) return 0;
+      return Math.ceil((deadlineMs - resetMs) / (windowDays * DAY_MS));
+    }
+    function estimatedWindowCount(windowDays) {
+      return Math.max(1, Math.ceil(deadlineDays / windowDays));
     }
     function poolStartMs(subEntry) {
       var until = null;
@@ -367,8 +383,24 @@
     }
 
     var models = [];
+    var profile = settings.tokens || options.tokens;
+    if (profile !== undefined && profile !== null) {
+      if (!isObject(profile) || Object.keys(profile).some(function (key) {
+        return !['input', 'output', 'cached', 'messages'].includes(key) ||
+          !Number.isSafeInteger(profile[key]) || profile[key] < (key === 'messages' ? 1 : 0);
+      }) || !(profile.input || profile.output || profile.cached)) fail('Invalid token counts per unit');
+    }
+    function unitPrice(row) {
+      if (!profile) return row.aa_list_cost_per_task;
+      var snap = snapshotById[row.model_id];
+      var input = snap.input_price_per_m ?? snap.aa_input_price_per_m;
+      var output = snap.output_price_per_m ?? snap.aa_output_price_per_m;
+      var cached = snap.cache_read_price_per_m ?? snap.input_cache_read_price_per_m ?? snap.aa_cache_hit_price ?? input;
+      return ((profile.input || 0) * input + (profile.output || 0) * output +
+        (profile.cached || 0) * cached) / 1e6;
+    }
 
-    function emitRows(pool, capacity, burnFor, costFor) {
+    function emitRows(pool, capacity, burnFor, proratedFee, detailsFor) {
       var markedIds = [];
       pool.rows.forEach(function (row) {
         if (marked[row.model_id]) {
@@ -379,15 +411,25 @@
           floorExcludedCount += 1;
           return;
         }
-        models.push({
+        var burn = burnFor(row);
+        if (capacity !== null && !(burn > 0 && isFinite(burn))) {
+          note(row.name + ': no usable token price.');
+          return;
+        }
+        var emitted = {
           id: row.model_id,
           name: row.name,
           pool: pool.key,
           score: round(row.intelligence, 2),
-          cost: round(settings.listPreview === true ? row.aa_list_cost_per_task : costFor(row), 8),
-          burn: round(burnFor(row), 10),
+          cost: capacity !== null && capacity > 0 ? proratedFee * burn / capacity : 0,
+          burn: burn,
           capacity: round(capacity, 8)
-        });
+        };
+        if (detailsFor) {
+          var details = detailsFor(row, emitted.capacity);
+          Object.keys(details).forEach(function (key) { emitted[key] = details[key]; });
+        }
+        models.push(emitted);
       });
       if (markedIds.length) {
         note(poolLabel(pool) + ': exhausted models were left out.');
@@ -397,7 +439,7 @@
     // ---- pools ----------------------------------------------------------
     pools.forEach(function (pool) {
       var sub = pool.sub;
-      var feeHorizon = sub.monthly_usd * horizonDays / Core.DAYS_PER_MONTH;
+      var feeHorizon = sub.monthly_usd * (hours === null ? horizonDays : hours / 24) / Core.DAYS_PER_MONTH;
       var subEntry = subEntryFor(sub);
       var startMs = poolStartMs(subEntry);
       var deadlineMs = startMs !== null ? startMs + deadlineDays * DAY_MS : null;
@@ -421,6 +463,7 @@
         var allProvider = true;
         var allResetsKnown = true;
         var minTotal = Infinity;
+        var binding;
         windowDefs.forEach(function (win) {
           var frac = goFractions[win.key];
           var entry = providerWindow(subEntry, win.key);
@@ -465,9 +508,12 @@
             total = Math.max(0, frac - usedFrac) + count * frac;
           } else {
             allResetsKnown = false;
-            total = Math.max(0, frac * Math.max(1, deadlineDays / win.days) - usedFrac);
+            total = Math.max(0, frac * estimatedWindowCount(win.days) - usedFrac);
           }
-          if (total < minTotal) minTotal = total;
+          if (total < minTotal) {
+            minTotal = total;
+            binding = { '5h': '5h', week: 'weekly', month: 'monthly' }[win.key];
+          }
         });
 
         var capacity = Math.max(0, minTotal / goBindFactor - reserve);
@@ -485,8 +531,11 @@
         emitRows(
           pool,
           capacity,
-          function (row) { return row.aa_list_cost_per_task / row.allowance_usd; },
-          function (row) { return feeHorizon * row.aa_list_cost_per_task / row.allowance_usd; }
+          function (row) { return unitPrice(row) / row.allowance_usd; },
+          feeHorizon,
+          function (row) {
+            return {binding: binding, usable_usd: capacity * row.allowance_usd};
+          }
         );
         return;
       }
@@ -530,7 +579,7 @@
         } else if (weekCount !== null) {
           totalDollars = Math.max(0, weeklyCap - usedDollars) + weekCount * weeklyCap;
         } else {
-          totalDollars = Math.max(0, weeklyCap * Math.max(1, deadlineDays / 7) - usedDollars);
+          totalDollars = Math.max(0, weeklyCap * estimatedWindowCount(7) - usedDollars);
         }
         var fiveEntry = providerWindow(subEntry, '5h');
         var fivePct = windowPct(fiveEntry);
@@ -559,8 +608,9 @@
         emitRows(
           pool,
           openaiCapacity,
-          function (row) { return row.aa_list_cost_per_task / allowanceHorizon; },
-          function (row) { return feeHorizon * row.aa_list_cost_per_task / allowanceHorizon; }
+          function (row) { return unitPrice(row) / allowanceHorizon; },
+          feeHorizon,
+          function () { return {usable_usd: openaiCapacity * allowanceHorizon}; }
         );
         return;
       }
@@ -569,12 +619,13 @@
         return row.allowance_usd === null || row.allowance_usd === undefined;
       })) {
         var isActualFree = sub.monthly_usd === 0;
-        if (!isActualFree && settings.listPreview !== true) {
+        var plus = sub.provider === 'openai' && sub.plan === 'plus' && (!profile || profile.messages);
+        if (!isActualFree && !plus && !settings.preview) {
           note(poolLabel(pool) + ': left out because its dollar allowance is unknown. ' +
             'Add a weekly allowance under Subscriptions.');
           return;
         }
-        if (isActualFree && freeUnits === null && settings.listPreview !== true) {
+        if (isActualFree && freeUnits === null && !settings.preview) {
           note(poolLabel(pool) + ': left out because its free quota is unknown. ' +
             'Add assumed free units if you have a credible figure.');
           return;
@@ -590,15 +641,44 @@
           if (pct === null || pct < 100 * (1 - reserve)) return false;
           var resetMs = windowResetMs(entry);
           if (resetMs !== null && startMs !== null && resetMs <= startMs) return false;
-          return resetMs === null || deadlineMs === null || resetMs > deadlineMs;
+          return resetMs === null || deadlineMs === null || resetMs >= deadlineMs;
         });
         if (providerBlocked) {
           note(poolLabel(pool) + ': provider quota is exhausted with no reset before the deadline.');
           return;
         }
+        if (plus) {
+          var messages = profile ? profile.messages : 1;
+          var five = providerWindow(subEntry, '5h');
+          var week = providerWindow(subEntry, 'week');
+          var from = startMs;
+          if (windowPct(week) >= 100 * (1 - reserve) && windowResetMs(week) > startMs) from = windowResetMs(week);
+          var reset = windowResetMs(five);
+          var period = 5 * DAY_MS / 24;
+          var spent = (windowPct(five) || 0) / 100;
+          if (reset !== null && from !== null && reset <= from) {
+            spent = 0;
+            reset += (1 + Math.floor((from - reset) / period)) * period;
+          }
+          var resets = resetCount(reset, deadlineMs, 5 / 24);
+          var windows = resets === null ? Math.max(1, Math.ceil((deadlineDays * DAY_MS - (from - startMs)) / period)) : 1 + resets;
+          var remaining = windows - spent - reserve;
+          if (remaining <= 0) return;
+          function limits(row) { return PLUS_MESSAGE_LIMITS[row.model_id.split('/')[1]]; }
+          note('Plus: estimated local messages per shared 5h window; weekly capacity unknown.');
+          emitRows(pool, remaining, function (row) {
+            var bounds = limits(row);
+            return bounds ? messages / Math.sqrt(bounds[0] * bounds[1]) : NaN;
+          }, feeHorizon, function (row) {
+            return {estimated:true, range:limits(row).map(function (n) { return n * remaining / messages; })};
+          });
+          return;
+        }
         if (!isActualFree || freeUnits === null) {
-          note(poolLabel(pool) + ': AA list-price preview only; available capacity is unknown.');
-          emitRows(pool, null, function () { return 0; });
+          note(poolLabel(pool) + ': available capacity is unknown.');
+          emitRows(pool, null, function () { return 0; }, 0, function () {
+            return {unknown:true, unpriced:!isActualFree};
+          });
           return;
         }
         note(poolLabel(pool) + ': using your assumed free-unit quota; actual limits are unknown.');
@@ -606,7 +686,7 @@
           pool,
           freeUnits,
           function () { return 1; },
-          function (row) { return feeHorizon * row.aa_list_cost_per_task / freeUnits; }
+          feeHorizon
         );
         return;
       }
