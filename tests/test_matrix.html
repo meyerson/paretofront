@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ParetoFront matrix browser harness</title>
+</head>
+<body>
+<h1>ParetoFront matrix browser harness</h1>
+<p id="status">running…</p>
+<ul id="results"></ul>
+<iframe id="app" title="ParetoFront matrix test app" src="../site/?go=go&amp;opencode=free&amp;codex=plus&amp;horizon=week&amp;workUnits=100"></iframe>
+<script>
+(function () {
+  'use strict';
+  var resultsEl = document.getElementById('results');
+  var statusEl = document.getElementById('status');
+  var frame = document.getElementById('app');
+  var errors = [];
+
+  function check(name, condition, detail) {
+    var li = document.createElement('li');
+    li.textContent = (condition ? 'PASS: ' : 'FAIL: ') + name;
+    if (!condition && detail) li.textContent += ' — ' + detail;
+    resultsEl.appendChild(li);
+    if (!condition) errors.push(name + (detail ? ' — ' + detail : ''));
+  }
+
+  function finish() {
+    statusEl.textContent = errors.length === 0 ? 'PASS' :
+      'FAIL (' + errors.length + ' errors): ' + errors.join(' | ');
+    document.title = (errors.length === 0 ? 'PASS' : 'FAIL') + ': ParetoFront matrix harness';
+  }
+
+  function waitForPoints() {
+    var started = Date.now();
+    return new Promise(function (resolve, reject) {
+      function poll() {
+        var doc = frame.contentDocument;
+        if (doc && doc.querySelector('.model-point')) {
+          resolve(doc);
+          return;
+        }
+        if (Date.now() - started >= 30000) {
+          reject(new Error('Timed out waiting for iframe .model-point elements'));
+          return;
+        }
+        setTimeout(poll, 50);
+      }
+      poll();
+    });
+  }
+
+  function requireElement(doc, selector) {
+    var element = doc.querySelector(selector);
+    if (!element) throw new Error('Missing required element: ' + selector);
+    return element;
+  }
+
+  function buttonText(button) {
+    return button.textContent.trim();
+  }
+
+  function buttonCount(button) {
+    return Number(buttonText(button));
+  }
+
+  waitForPoints().then(function (doc) {
+    var win = frame.contentWindow;
+    var matrixButtons = doc.querySelectorAll('#sizeMatrix button');
+    check('size matrix has 12 buttons', matrixButtons.length === 12,
+      'actual: ' + matrixButtons.length);
+
+    var labels = doc.querySelectorAll('.model-label');
+    var museLabel = Array.prototype.some.call(labels, function (label) {
+      return label.textContent.trim() === 'Muse Ember 1.1';
+    });
+    check('model labels include Muse Ember 1.1', museLabel);
+
+    var readout = requireElement(doc, '#frontierReadout');
+    var muse = requireElement(doc, ".model-point[data-id='opencode-go/muse-ember-1.1']");
+    muse.focus();
+    check('frontier readout names GPT-6.1 Terra',
+      readout.textContent.indexOf('GPT-6.1 Terra') !== -1,
+      'actual: ' + readout.textContent.trim());
+
+    check('focusing Muse Ember 1.1 updates the frontier readout',
+      doc.activeElement === muse && readout.textContent.indexOf('Muse Ember 1.1') !== -1,
+      'actual: ' + readout.textContent.trim());
+
+    var firstLarge = requireElement(doc, '#sizeMatrix button:nth-child(8)');
+    var weekLarge = requireElement(doc, '#sizeMatrix button:nth-child(16)');
+    firstLarge.click();
+    var unfilteredCount = buttonText(firstLarge);
+
+    var astra = requireElement(doc, ".model-point[data-id='openai/gpt-6-3-astra']");
+    astra.dispatchEvent(new Event('click'));
+    check('pinned Astra has 10% coverage for Large in 5h',
+      buttonText(firstLarge) === '10%', 'actual: ' + buttonText(firstLarge));
+    check('pinned Astra has 100% coverage for Large in one week',
+      buttonText(weekLarge) === '100%', 'actual: ' + buttonText(weekLarge));
+
+    var sharedParams = new URLSearchParams(win.location.search);
+    check('shared URL contains Astra pin and Large size',
+      sharedParams.get('pin') === 'openai/gpt-6-3-astra' && sharedParams.get('size') === 'Large',
+      'actual: ' + win.location.search);
+
+    var unpin = requireElement(doc, '#unpin');
+    unpin.click();
+    check('unpin restores the Large 5h model count',
+      buttonText(firstLarge) === unfilteredCount && isFinite(buttonCount(firstLarge)),
+      'expected: ' + unfilteredCount + '; actual: ' + buttonText(firstLarge));
+
+    var complex = requireElement(doc, "#difficulty [data-floor='43']");
+    complex.click();
+    var complexCount = buttonCount(firstLarge);
+    check('Complex difficulty lowers the Large 5h model count',
+      isFinite(complexCount) && complexCount < Number(unfilteredCount),
+      'before: ' + unfilteredCount + '; after: ' + buttonText(firstLarge));
+
+    var openaiToggle = requireElement(doc, "#card-openai input[type='checkbox']");
+    openaiToggle.click();
+    check('switching off OpenAI clears OpenAI model points',
+      !openaiToggle.checked && doc.querySelectorAll(".model-point[data-id^='openai/']").length === 0,
+      'checkbox checked: ' + openaiToggle.checked + '; OpenAI points: ' +
+        doc.querySelectorAll(".model-point[data-id^='openai/']").length);
+  }).catch(function (error) {
+    check('harness execution', false, error && error.stack ? error.stack : String(error));
+  }).then(finish);
+}());
+</script>
+</body>
+</html>

@@ -171,7 +171,7 @@
     return params;
   }
   function horizonFromParams(params) {
-    var h = String(params.horizon || 'week').toLowerCase();
+    var h = String(params.horizon || 'day').toLowerCase();
     return HORIZONS.indexOf(h) >= 0 ? h : 'week';
   }
   function weeklyFromParams(params) {
@@ -191,6 +191,8 @@
     var def = defaultSubFor(provider.id);
     var planIds = provider.plans.map(function (p) { return p.id; });
     var defaultPlan = (def && planIds.indexOf(def.plan) >= 0) ? def.plan : planIds[0];
+    // Plus has published message ranges; Pro has no comparable weekly estimate.
+    if (provider.id === 'openai' && planIds.includes('plus')) defaultPlan = 'plus';
     var key = paramKeyFor(provider.id);
     var raw = params[key];
     if (raw === undefined) return { checked: true, plan: defaultPlan };
@@ -230,6 +232,10 @@
     });
     var horizon = selectedHorizon();
     parts.push('horizon=' + encodeURIComponent(horizon));
+    if (sizePreset) parts.push('size=' + sizePreset);
+    else parts.push('size=custom');
+    if (minScore) parts.push('difficulty=' + minScore);
+    if (pinnedId) parts.push('pin=' + encodeURIComponent(pinnedId));
     if (byId('workUnits').valueAsNumber > 1) parts.push('workUnits=' + byId('workUnits').valueAsNumber);
     var weekly = readWeeklyRaw();
     if (weekly !== null && weekly !== '') {
@@ -416,7 +422,7 @@
         wInput.placeholder = 'Unknown';
         var hintId = 'weekly-openai-hint';
         wInput.setAttribute('aria-describedby', hintId);
-        var hint = el('p', 'muted small', 'Enter a weekly dollar allowance to include paid ChatGPT in cost comparisons. Leave blank if unknown. The plan price is not a quota.');
+        var hint = el('p', 'muted small', 'Plus uses published message ranges by default. Override only if you know your weekly allowance. The plan price is not a quota.');
         hint.id = hintId;
         advBody.appendChild(wLabel);
         advBody.appendChild(wInput);
@@ -516,7 +522,7 @@
   function onCopyClick() {
     syncUrl();
     var url = window.location.origin + window.location.pathname + window.location.search +
-      window.PFScenarioHash();
+      (sizePreset && !byId('workloadPanel').open && window.PFQuotaSettings().freeUnits === null ? '' : window.PFScenarioHash());
     function done(ok) {
       setCopyStatus(ok ? 'Scenario copied without usage data.' : 'Could not copy the scenario link.');
       if (copyTimer) clearTimeout(copyTimer);
@@ -536,7 +542,7 @@
     var card = el('div', 'pick-card ' + cls);
     card.appendChild(el('p', 'pick-label', label));
     card.appendChild(el('p', 'pick-name', pick.name));
-    card.appendChild(el('p', 'pick-cost', fmtCost(pick.cost) + ' per unit'));
+    card.appendChild(el('p', 'pick-cost', fmtCost(pick.cost) + (sizePreset ? ' per message' : ' per unit')));
     var meta = el('p', 'muted pick-meta');
     meta.appendChild(document.createTextNode('AA index ' + fmtIndex(pick.intelligence) + ' · '));
     var badge = el('span', badgeClass(pick.provider), providerBadgeText(pick));
@@ -577,9 +583,11 @@
     sentence.textContent = buildSentence(result);
     clear(cards);
     var s = result.summary;
-    if (s.cheapest) cards.appendChild(pickCard(s.cheapest, 'Cheapest', 'pick-cheapest'));
-    if (s.sweet_spot) cards.appendChild(pickCard(s.sweet_spot, 'Sweet spot', 'pick-sweet'));
-    if (s.quality_pick) cards.appendChild(pickCard(s.quality_pick, 'Top quality', 'pick-quality'));
+    if (s.cheapest) cards.appendChild(pickCard(s.cheapest, samePick(s.cheapest, s.quality_pick) ? 'Only frontier model' : 'Cheapest', 'pick-cheapest'));
+    if (s.sweet_spot && !samePick(s.sweet_spot, s.cheapest) && !samePick(s.sweet_spot, s.quality_pick)) {
+      cards.appendChild(pickCard(s.sweet_spot, 'Sweet spot', 'pick-sweet'));
+    }
+    if (s.quality_pick && !samePick(s.quality_pick, s.cheapest)) cards.appendChild(pickCard(s.quality_pick, 'Top quality', 'pick-quality'));
     wrap.hidden = false;
   }
 
@@ -699,14 +707,17 @@
     chartDesc = null;
     chartAriaBase = '';
     chartTooltip = null;
-    var models = (result.models || []).filter(function (m) {
-      return m && Number.isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
-    });
+    var models = result.models.concat(result.unavailable || []);
     var frontier = (result.frontier || []).filter(function (m) {
       return m && isFinite(m.cost) && m.cost >= 0 && isFinite(m.intelligence);
     });
     var basis = 'Effective cost';
-    byId('chart-heading').textContent = basis + ' vs. intelligence';
+    byId('chart-heading').textContent = 'Accessible frontier';
+    var readout = byId('frontierReadout');
+    var overview = frontier.length ? 'Least cost: ' + frontier[0].name +
+      ' · Highest score: ' + frontier[frontier.length - 1].name :
+      'No single model is estimated to fit. Try more time, a smaller task or another plan.';
+    readout.textContent = overview;
     byId('chartCaption').textContent = '';
     if (!models.length) {
       byId('chartCaption').textContent = 'No cost estimate is available. See model scores and unknown limits in the table below.';
@@ -714,7 +725,7 @@
       return;
     }
 
-    var W = 920, H = 540;
+    var W = Math.min(920, Math.max(440, window.innerWidth - 50)), H = 540;
     var margin = { top: 26, right: 30, bottom: 74, left: 70 };
     var plotW = W - margin.left - margin.right;
     var plotH = H - margin.top - margin.bottom;
@@ -747,6 +758,7 @@
     // $0 free-plan models live on a dedicated left rail so the positive-cost
     // log axis stays finite.
     var hasFree = models.some(function (m) { return m.cost === 0; });
+    var hasUnknown = models.some(function (m) { return m.cost === null; });
     var minCost = Infinity, maxCost = -Infinity, minInt = Infinity, maxInt = -Infinity;
     models.forEach(function (m) {
       if (m.cost > 0) {
@@ -777,10 +789,12 @@
     var domLogMin = logMinAll - logRange * xPad;
     var domLogMax = logMaxAll + logRange * xPad;
     var domMin = Math.exp(domLogMin), domMax = Math.exp(domLogMax);
-    var dataLeft = margin.left + (hasFree ? 46 : 0);
+    var unknownX = margin.left + (hasFree ? 68 : 26);
+    var dataLeft = margin.left + (hasFree ? 46 : 0) + (hasUnknown ? 96 : 0);
     var dataW = plotRight - dataLeft;
 
     function xFor(cost) {
+      if (cost === null) return unknownX;
       if (hasFree && cost <= 0) return margin.left + 10;
       return dataLeft + ((Math.log(cost) - domLogMin) / (domLogMax - domLogMin)) * dataW;
     }
@@ -805,7 +819,8 @@
             (!xticks.length || xFor(tick) - xFor(xticks[xticks.length - 1]) >= 80)) xticks.push(tick);
       });
     }
-    if (!xticks.length) xticks = [minCost, maxCost];
+    if (!models.some(function (row) { return row.cost > 0; })) xticks = [];
+    else if (!xticks.length) xticks = [minCost];
 
     var cheapest = result.summary && result.summary.cheapest;
     var quality = result.summary && result.summary.quality_pick;
@@ -818,7 +833,7 @@
 
     var svg = svgEl('svg', {
       'viewBox': '0 0 ' + W + ' ' + H,
-      'role': 'img',
+      'role': 'group',
       'aria-label': ariaLabel,
       'preserveAspectRatio': 'xMidYMid meet'
     });
@@ -836,6 +851,9 @@
       svg.appendChild(svgEl('line', { x1: freeX, y1: margin.top, x2: freeX, y2: plotBottom, stroke: '#86efac', 'stroke-width': 1.5, 'stroke-dasharray': '4 4' }));
       svg.appendChild(svgEl('text', { x: freeX, y: plotBottom + 20, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, fill: '#15803d' }, '$0'));
     }
+    if (hasUnknown) {
+      svg.appendChild(svgEl('text', {x:unknownX, y:plotBottom + 20, 'text-anchor':'middle', 'font-size':12, fill:'#64748b'}, 'Unknown'));
+    }
     xticks.forEach(function (t) {
       var x = xFor(t);
       svg.appendChild(svgEl('line', { x1: x, y1: margin.top, x2: x, y2: plotBottom, stroke: '#e2e8f0', 'stroke-width': 1, 'stroke-dasharray': '3 4' }));
@@ -851,15 +869,68 @@
     // Axis titles
     svg.appendChild(svgEl('text', {
       x: margin.left + plotW / 2, y: H - 14, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155'
-    }, basis + ' per unit (USD, log scale)'));
+    }, basis + (sizePreset ? ' per message' : ' per unit') + ' (USD, log scale)'));
     svg.appendChild(svgEl('text', {
       x: 18, y: margin.top + plotH / 2, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 600, fill: '#334155',
       transform: 'rotate(-90 18 ' + (margin.top + plotH / 2) + ')'
     }, 'AA Intelligence Index (higher is better)'));
 
+    function reason(row) {
+      if (row.unavailable) return 'No usable quota before the deadline. Check plan limits and resets.';
+      var reasons = [];
+      if (row.intelligence < minScore) reasons.push('Below the selected difficulty (AA ' + minScore + ' required).');
+      if (row.feasible === null) reasons.push('Quota unknown — completion cannot be confirmed.');
+      if (row.feasible === false) reasons.push('Insufficient estimated quota: ' +
+        Math.floor(row.coverage * 100) + '% of the task fits in ' + result.hours + 'h.');
+      if (reasons.length) return reasons.join(' ');
+      var better = frontier.find(function (other) {
+        return other.cost <= row.cost && other.intelligence >= row.intelligence;
+      });
+      if (!row.on_frontier && better) {
+        return 'Fits, but ' + better.name + ' scores ' + fmtIndex(better.intelligence) +
+          ' at ' + fmtCost(better.cost) + (better.cost < row.cost ? ' (lower cost).' : ' (same cost).');
+      }
+      return 'Fits the selected task and deadline. No better score at this cost.';
+    }
+    function showModel(row) {
+      readout.textContent = row.name + ' · AA ' + fmtIndex(row.intelligence) + ' · ' +
+        (row.cost === null ? 'Cost unknown' : (row.unavailable ? 'Fresh quota: ' : '') + fmtCost(row.cost) +
+          (sizePreset ? '/message' : '/unit')) + '\n' + reason(row);
+    }
+    function restoreReadout() {
+      if (pinnedId && chartPoints[pinnedId]) showModel(chartPoints[pinnedId].row);
+      else readout.textContent = overview;
+    }
+    byId('unpin').onclick = function () {
+      pinnedId = null;
+      paintMatrix();
+      syncUrl();
+      restoreReadout();
+    };
+    function inspect(node, row) {
+      function show() { showModel(row); }
+      node.style.cursor = 'help';
+      node.addEventListener('pointerenter', show);
+      node.addEventListener('focus', show);
+      node.addEventListener('pointerleave', restoreReadout);
+      node.addEventListener('blur', restoreReadout);
+      node.addEventListener('click', function () {
+        pinnedId = pinnedId === row.model_id ? null : row.model_id;
+        paintMatrix();
+        syncUrl();
+        show();
+      });
+      node.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          node.dispatchEvent(new Event('click'));
+        }
+      });
+    }
     function tooltip(row) {
       var text = row.name + ' \u2014 ' + (row.provider_name || row.provider) + ' ' + (row.plan_name || '') +
-        '\n' + basis + ' ' + fmtCost(row.cost) + '/unit \u00b7 AA index ' + fmtIndex(row.intelligence);
+        '\n' + basis + ' ' + fmtCost(row.cost) + (sizePreset ? '/message' : '/unit') + ' · AA index ' + fmtIndex(row.intelligence);
+      text += '\n' + reason(row);
       var share = allocationShares[row.model_id];
       if (share > 0) text += '\nWorkload share ' + share + '%';
       if (row.frontier_probability !== undefined && row.frontier_probability !== null && isFinite(row.frontier_probability)) {
@@ -874,8 +945,10 @@
     }
     function drawPoint(row, isFrontier) {
       var cx = xFor(row.cost), cy = yFor(row.intelligence);
-      var color = providerColor(row.provider);
-      var g = svgEl('g', {opacity: row.feasible === false ? 0.5 : 1});
+      var color = isFrontier ? providerColor(row.provider) : '#64748b';
+      var g = svgEl('g', {class:'model-point', tabindex:0, role:'button', 'data-id':row.model_id});
+      inspect(g, row);
+      g.appendChild(svgEl('circle', {cx:cx, cy:cy, r:11, fill:'transparent'}));
       var title = svgEl('title', null, tooltip(row));
       chartPoints[row.model_id] = { x: cx, y: cy, row: row, g: g, title: title };
       g.appendChild(title);
@@ -948,7 +1021,16 @@
       if (!frontierIds[row.model_id]) drawPoint(row, false);
     });
 
-    var frontierPts = frontier.map(function (row) { return { row: row, x: xFor(row.cost), y: yFor(row.intelligence) }; });
+    // Keep each plan's own efficient choices visible even if another plan wins.
+    var frontierPts = models.filter(function (row) {
+      if (frontierIds[row.model_id]) return true;
+      return !models.some(function (other) {
+        if (other.provider !== row.provider || other.intelligence < row.intelligence) return false;
+        var cost = row.cost ?? row.aa_list_cost_per_task;
+        var alternative = other.cost ?? other.aa_list_cost_per_task;
+        return alternative <= cost && (alternative < cost || other.intelligence > row.intelligence);
+      });
+    }).map(function (row) { return { row: row, x: xFor(row.cost), y: yFor(row.intelligence) }; });
     frontier.forEach(function (row) { drawPoint(row, true); });
 
     // Frontier labels: place rightmost points first with more candidate slots and
@@ -966,7 +1048,9 @@
     });
     var layoutPts = frontierPts.slice().sort(function (a, b) { return b.x - a.x; });
     layoutPts.forEach(function (pt) {
-      var label = pt.row.name + ' ' + fmtCost(pt.row.cost) + '/unit';
+      var active = !!frontierIds[pt.row.model_id];
+      var label = pt.row.name;
+      if (W < 600) label = label.replace(/ 1214/g, '').replace(/^DeepSeek /, 'DS ');
       var w = label.length * 7.4 + 16;
       var h = 20;
       var best = null;
@@ -1001,17 +1085,19 @@
           var ex = Math.max(best.box.x, Math.min(pt.x, best.box.x + best.box.w));
           var ey = Math.max(best.box.y, Math.min(pt.y, best.box.y + best.box.h));
           svg.appendChild(svgEl('line', {
-            x1: pt.x, y1: pt.y, x2: ex, y2: ey, stroke: AMBER, 'stroke-width': 1.2, opacity: 0.8
+            x1: pt.x, y1: pt.y, x2: ex, y2: ey, stroke: active ? AMBER : '#94a3b8', 'stroke-width': 1.2, opacity: 0.8
           }));
         }
         svg.appendChild(svgEl('rect', {
           x: best.box.x, y: best.box.y, width: best.box.w, height: best.box.h,
           rx: 4, ry: 4, fill: '#ffffff', opacity: 0.9, stroke: '#e2e8f0', 'stroke-width': 1
         }));
-        svg.appendChild(svgEl('text', {
+        var name = svgEl('text', {
           x: best.textX, y: best.textY, 'text-anchor': best.anchor,
-          'font-size': 12, 'font-weight': 600, fill: '#1e293b'
-        }, label));
+          'class':'model-label', 'font-size': 13, 'font-weight': 600, fill: active ? '#1e293b' : '#64748b'
+        }, label);
+        inspect(name, pt.row);
+        svg.appendChild(name);
       }
     });
 
@@ -1022,17 +1108,7 @@
     var caption = byId('chartCaption');
     if (caption) {
       var captionText = models.length + ' models \u00b7 ' + frontier.length +
-        ' on the accessible frontier (amber halos). Faded points cover only part of the work.';
-      if (hasFree) {
-        captionText += ' Green squares sit on the $0 free rail (OpenCode Free and ChatGPT Free); free-plan daily limits are unpublished and not modeled.';
-      }
-      if (bandPts.length >= 2 && uncertainty && uncertainty.assumptions) {
-        var ua = uncertainty.assumptions;
-        captionText += ' Shaded band: ' + fmtPct(ua.band) + ' pointwise Monte Carlo envelope over ' +
-          ua.draws + ' seeded draws (sigma_I=' + ua.sigma_intelligence +
-          ', sigma_lnC=' + ua.sigma_log_cost +
-          '); dotted slate line is the band median. Modeled sensitivity, not an Artificial Analysis confidence interval.';
-      }
+        ' on the accessible frontier. Hover for details. Select a model to track its coverage in the matrix.';
       caption.textContent = captionText;
     }
   }
@@ -1118,6 +1194,137 @@
     return Object.keys(values).length ? values : undefined;
   }
 
+  var sizes = {Small: 5, Medium: 50, Large: 500};
+  var deadlines = {'5h': '5 hours', day: '1 day', week: '1 week', month: '1 month'};
+  var messageProfile = {input: 4000, output: 1000, messages: 1};
+  var sizePreset = null;
+  var minScore = 0;
+  var matrixCells = [];
+  var pinnedId = null;
+
+  function selectSize(size) {
+    sizePreset = size;
+    byId('workUnits').value = sizes[size];
+    document.querySelectorAll('[data-token]').forEach(function (field) {
+      field.value = messageProfile[field.dataset.token] ?? '';
+    });
+  }
+
+  function setupMatrix(params) {
+    pinnedId = params.pin || null;
+    var matrix = byId('sizeMatrix');
+    ['Finish in'].concat(Object.keys(sizes)).forEach(function (text) {
+      matrix.appendChild(el('span', null, text));
+    });
+    Object.keys(deadlines).forEach(function (key) {
+      matrix.appendChild(el('span', null, deadlines[key]));
+      var hours = window.ParetoCore.parseHorizon(key).days * 24;
+      Object.keys(sizes).forEach(function (size) {
+        var button = el('button');
+        button.type = 'button';
+        button.appendChild(el('strong', null, '–'));
+        button.addEventListener('click', function () {
+          selectSize(size);
+          window.PFSetHours(hours);
+          render();
+        });
+        matrix.appendChild(button);
+        matrixCells.push({button:button, size:size, hours:hours, deadline:deadlines[key]});
+      });
+    });
+    byId('difficulty').querySelectorAll('[data-floor]').forEach(function (button) {
+      if (params.difficulty === button.dataset.floor) minScore = Number(params.difficulty);
+      button.addEventListener('click', function () {
+        minScore = Number(button.dataset.floor);
+        render();
+      });
+    });
+    if (Object.prototype.hasOwnProperty.call(sizes, params.size)) selectSize(params.size);
+    else if (!params.size && !params.workUnits && !location.hash.startsWith('#workload=')) selectSize('Medium');
+  }
+
+  function paintMatrix() {
+    var pinned = chartPoints[pinnedId];
+    if (!pinned || !pinned.row) pinnedId = null;
+    Object.keys(chartPoints).forEach(function (id) {
+      chartPoints[id].g.setAttribute('aria-pressed', id === pinnedId);
+    });
+    byId('unpin').hidden = !pinnedId;
+    byId('sizeMatrixCaption').textContent = !pinnedId ? 'Models with enough quota and quality' :
+      pinned.row.name + ' · coverage for preset sizes. Gold marks the accessible frontier.';
+    byId('trackHint').textContent = pinnedId ? 'Tracking ' + pinned.row.name + ' in the matrix. Select it again to clear.' :
+      'Select a point or label to track that model across all sizes and deadlines.';
+    matrixCells.forEach(function (cell) {
+      var button = cell.button;
+      var heat = 0, text = '–', detail = 'Select a subscription', onFrontier = false;
+      if (cell.models && !pinnedId) {
+        heat = cell.fits.length / Math.max(1, cell.models.length);
+        text = cell.fits.length;
+        detail = text + ' models fit';
+        if (text) detail += ': ' + cell.fits.map(function (model) { return model.name; }).join(', ');
+      } else if (cell.models) {
+        var model = cell.models.find(function (row) { return row.id === pinnedId; });
+        if (!model) {
+          text = '0%';
+          detail = 'Unavailable before deadline';
+        } else if (model.score < minScore) {
+          text = 'Low';
+          detail = 'Below the selected difficulty';
+        } else if (model.capacity === null) {
+          text = '?';
+          detail = 'Quota unknown';
+        } else {
+          heat = Math.min(1, (model.capacity / model.burn + 1e-8) / sizes[cell.size]);
+          text = Math.floor(heat * 100) + '%';
+          onFrontier = heat === 1 && !cell.fits.some(function (other) {
+            return other.cost <= model.cost && other.score >= model.score &&
+              (other.cost < model.cost || other.score > model.score);
+          });
+          detail = text + ' coverage' + (onFrontier ? ' · on frontier' : '');
+        }
+      }
+      button.firstChild.textContent = text;
+      button.style.setProperty('--heat', heat);
+      button.classList.toggle('on-frontier', onFrontier);
+      button.title = cell.size + ' · ' + cell.deadline + ' · ' + detail;
+      button.setAttribute('aria-label', button.title);
+    });
+  }
+
+  function updateMatrix(options) {
+    var hours = window.PFQuotaSettings().hours;
+    var capacities = {};
+    byId('difficulty').querySelectorAll('[data-floor]').forEach(function (button) {
+      button.setAttribute('aria-pressed', Number(button.dataset.floor) === minScore);
+    });
+    matrixCells.forEach(function (cell) {
+      var button = cell.button;
+      button.setAttribute('aria-pressed', cell.hours === hours && cell.size === sizePreset);
+      button.disabled = !options;
+      if (!options) {
+        cell.models = null;
+        return;
+      }
+      // One shared capacity calculation per deadline, not a simulation per cell.
+      if (!capacities[cell.hours]) {
+        var settings = window.PFQuotaSettings();
+        settings.preview = true;
+        settings.hours = cell.hours;
+        if (settings.usage) settings.usage = window.ParetoCore.scopeUsage(settings.usage, options.subscriptions);
+        var preset = Object.assign({}, options, {
+          hours:cell.hours, horizon:{days:cell.hours / 24}, tokens:messageProfile
+        });
+        capacities[cell.hours] = window.PFCapacity(snapshot, preset, settings).models;
+      }
+      var models = capacities[cell.hours];
+      cell.models = models;
+      cell.fits = models.filter(function (model) {
+        return model.score >= minScore && model.capacity !== null &&
+          model.capacity / model.burn + 1e-8 >= sizes[cell.size];
+      });
+    });
+  }
+
   function availableModels(options) {
     var settings = window.PFQuotaSettings();
     var panelOpen = byId('workloadPanel').open;
@@ -1165,17 +1372,22 @@
     document.querySelectorAll('input[name="horizon"]').forEach(function (radio) {
       radio.checked = window.ParetoCore.parseHorizon(radio.value).days * 24 === hours;
     });
-    syncUrl();
-
     var collected = collectSubscriptions();
     byId('quotaSummary').textContent = '';
     byId('horizonHint').textContent = '';
     var options = {
       subscriptions: collected.weeklyError ? [] : collected.subscriptions,
+      minScore: minScore,
       horizon: {days: hours / 24},
       tokens: tokenProfile(),
       as_of: new Date().toISOString()
     };
+    if (!options.subscriptions.length) {
+      pinnedId = null;
+      updateMatrix(null);
+      paintMatrix();
+      syncUrl();
+    }
     window.PFPlanner(snapshot, options);
     var empty = byId('emptyState');
     if (collected.weeklyError) {
@@ -1195,13 +1407,22 @@
     var result;
     try {
       var eligible = availableModels(options);
-      if (!eligible.models.length) {
-        hideResultsSections();
-        return;
-      }
+      updateMatrix(options);
       result = window.ParetoCore.accessibleRank(snapshot, Object.assign({}, options, {
         uncertainty: selectedUncertainty()
       }), eligible);
+      result.hours = hours;
+      var quota = window.PFQuotaSettings();
+      if (quota.usage || quota.freeUnits === 0) {
+        var baseline = window.PFCapacity(snapshot, options, {preview:true, hours:hours});
+        result.unavailable = baseline.models.filter(function (model) {
+          return !result.models.some(function (row) { return row.model_id === model.id; });
+        }).map(function (model) {
+          return {name:model.name, model_id:model.id, provider:model.id.split('/')[0],
+            intelligence:model.score, unavailable:true, cost:model.unpriced ? null : model.cost,
+            feasible:false, coverage:0, available_units:0, allowance_source:'Reference cost with fresh quota'};
+        });
+      }
     } catch (err) {
       hideResultsSections();
       showError(err && err.message ? err.message : String(err));
@@ -1217,6 +1438,9 @@
       byId('frontier-heading').textContent = 'Accessible frontier';
       renderRecommendation(result);
       renderChart(result);
+      paintMatrix();
+      syncUrl();
+      if (pinnedId) chartPoints[pinnedId].g.dispatchEvent(new Event('pointerenter'));
       byId('chartSection').hidden = false;
       renderFrontierTable(result);
       renderAllTable(result);
@@ -1228,10 +1452,10 @@
     var hint = byId('horizonHint');
     if (hint && result.horizon) {
       var tokens = options.tokens;
-      hint.textContent = options.hours + ' hours · ' + (tokens ?
-        ((tokens.input || 0) + (tokens.cached || 0) + (tokens.output || 0)) * options.workUnits + ' tokens' :
-        options.workUnits + (options.workUnits === 1 ? ' work unit' : ' work units')) +
-        ' · Models with enough estimated quota: ' + result.models.filter(function (row) { return row.feasible; }).length;
+      hint.textContent = (sizePreset || 'Custom') + ' · ' + options.hours + 'h · ' + (tokens ?
+        (((tokens.input || 0) + (tokens.cached || 0) + (tokens.output || 0)) * options.workUnits).toLocaleString() + ' tokens' :
+        options.workUnits + ' benchmark tasks / Plus messages') +
+        ' · ' + result.models.filter(function (row) { return row.feasible && row.intelligence >= minScore; }).length + ' fit';
     }
     var fetched = byId('snapshotFetched');
     var fetchedAt = (result.snapshot && result.snapshot.fetched_at) || snapshot.fetched_at;
@@ -1245,7 +1469,7 @@
       if (event.target.matches('input,select')) render();
     });
     document.querySelectorAll('#workUnits,[data-token]').forEach(function (field) {
-      field.addEventListener('input', render);
+      field.addEventListener('input', function () { sizePreset = null; render(); });
     });
     byId('openaiNote').querySelector('a').addEventListener('click', function () {
       byId('advanced-openai').open = true;
@@ -1281,6 +1505,7 @@
       var params = parseParams();
       buildControls(params);
       if (Number(params.workUnits) >= 1) byId('workUnits').value = Number(params.workUnits);
+      setupMatrix(params);
       if (!byId('workloadPanel').open) window.PFSetHours(window.ParetoCore.parseHorizon(selectedHorizon()).days * 24);
       setupUncertaintyControls(params);
       var fetched = byId('snapshotFetched');

@@ -651,13 +651,16 @@
         delete row.extra.unknown_allowance;
       }
     });
-    var feasible = built.rows.filter(function (row) { return !workUnits || row.extra.feasible; });
+    function meetsFloor(row) {
+      return !workUnits || row.intelligence >= (options.minScore || 0);
+    }
+    var feasible = built.rows.filter(function (row) { return !workUnits || (row.extra.feasible && meetsFloor(row)); });
     var frontierRaw = paretoMark(feasible, function (row) { return row.cost_raw; });
     var uncertainty = analyzeUncertainty(built.rows.filter(function (row) {
-      return !workUnits || row.extra.feasible || (row.range && row.range[1] >= workUnits);
+      return meetsFloor(row) && (!workUnits || row.extra.feasible || (row.range && row.range[1] >= workUnits));
     }), options.uncertainty);
     built.rows.forEach(function (row) {
-      if (workUnits && !row.extra.feasible && uncertainty.probabilities[row.model_id] === undefined) {
+      if (workUnits && uncertainty.probabilities[row.model_id] === undefined) {
         uncertainty.probabilities[row.model_id] = 0;
       }
       row.frontier_probability = uncertainty.probabilities[row.model_id];

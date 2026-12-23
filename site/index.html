@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ParetoFront — model frontier for your subscriptions</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
-<link rel="stylesheet" href="./styles.css?v=example-dags">
+<link rel="stylesheet" href="./styles.css?v=dashboard">
 <link rel="stylesheet" href="./planner.css?v=preview">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
@@ -48,46 +48,81 @@
       <p class="muted">Loading subscription catalog…</p>
     </div>
 
-    <p id="quotaSummary" class="small" role="status"></p>
     <details id="quotaImport">
-      <summary>Import remaining quota locally</summary>
+      <summary>Remaining quota · view estimates or import locally</summary>
+      <p id="quotaSummary" class="small" role="status"></p>
       <div id="quotaFields"></div>
     </details>
-    <div class="horizon-details" id="budgetHorizon">
-      <div class="horizon-body">
-        <fieldset class="horizon-fieldset">
-          <legend>Time to finish</legend>
-          <div class="segmented" role="radiogroup" aria-label="Horizon">
-            <label class="seg">
-              <input type="radio" name="horizon" value="5h">
-              <span>5 hours</span>
-            </label>
-            <label class="seg">
-              <input type="radio" name="horizon" value="day">
-              <span>Day</span>
-            </label>
-            <label class="seg">
-              <input type="radio" name="horizon" value="week" checked>
-              <span>Week</span>
-            </label>
-            <label class="seg">
-              <input type="radio" name="horizon" value="month">
-              <span>Month</span>
-            </label>
-          </div>
-          <label>Work units <input id="workUnits" type="number" min="1" step="any" value="1" style="width:7em"></label>
-          <details id="tokenProfile">
-            <summary>Size each unit in tokens</summary>
-            <p class="muted small">Enter estimates for one unit of work. Leave blank for a benchmark task on Go or a local message on Plus.</p>
-            <label>Uncached input <input type="number" min="0" data-token="input"></label>
-            <label>Cached input <input type="number" min="0" data-token="cached"></label>
-            <label>Output <input type="number" min="0" data-token="output"></label>
-            <label>Messages per unit (Plus only) <input type="number" min="1" data-token="messages"></label>
-          </details>
-          <p class="muted small" id="horizonHint"></p>
-          <a class="small" href="./math.html#coverage">How much work fits before the deadline? See a worked example →</a>
-        </fieldset>
+  </section>
+
+  <section class="card horizon-details" id="budgetHorizon" aria-labelledby="budgetHorizonHeading">
+    <h2 id="budgetHorizonHeading">What needs to fit?</h2>
+    <div id="sizeMatrix" aria-describedby="sizeMatrixCaption"></div>
+    <p class="muted small size-matrix-caption" id="sizeMatrixCaption">Models with enough quota and quality</p>
+    <button id="unpin" type="button" hidden>× Show all models</button>
+    <strong class="small">Task difficulty</strong>
+    <div id="difficulty" role="group" aria-label="Minimum task difficulty">
+      <button type="button" data-floor="0" aria-pressed="true">Any</button>
+      <button type="button" data-floor="32" aria-pressed="false">Routine</button>
+      <button type="button" data-floor="38" aria-pressed="false">Moderate</button>
+      <button type="button" data-floor="43" aria-pressed="false">Complex</button>
+    </div>
+    <details class="advanced custom-workload" id="tokenProfile">
+      <summary>Custom estimates</summary>
+      <div class="advanced-body">
+        <p class="muted small">Enter estimates for one unit of work. Leave token fields blank for a benchmark task on Go or a local message on Plus.</p>
+        <label for="workUnits">Work units
+          <input id="workUnits" type="number" min="1" step="any" value="1">
+        </label>
+        <div class="token-fields">
+          <label>Uncached input tokens per unit
+            <input type="number" min="0" data-token="input">
+          </label>
+          <label>Cached input tokens per unit
+            <input type="number" min="0" data-token="cached">
+          </label>
+          <label>Output tokens per unit
+            <input type="number" min="0" data-token="output">
+          </label>
+          <label>Messages per unit (ChatGPT Plus only)
+            <input type="number" min="1" data-token="messages">
+          </label>
+        </div>
       </div>
+    </details>
+    <details class="task-size-examples">
+      <summary>Task size examples</summary>
+      <p class="muted small">These examples are illustrative, not quotas. Each message is estimated at 4,000 input tokens and 1,000 output tokens.</p>
+      <ul class="small">
+        <li><strong>Small bug fix:</strong> 5 messages</li>
+        <li><strong>Medium feature:</strong> 50 messages</li>
+        <li><strong>Large migration:</strong> 500 messages</li>
+      </ul>
+    </details>
+    <p class="muted small" id="horizonHint"></p>
+    <a class="small" href="./math.html#coverage">How the estimates work →</a>
+    <div class="horizon-body" hidden>
+      <fieldset class="horizon-fieldset">
+        <legend>Time to finish</legend>
+        <div class="segmented" role="radiogroup" aria-label="Horizon">
+          <label class="seg">
+            <input type="radio" name="horizon" value="5h">
+            <span>5 hours</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="day">
+            <span>Day</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="week" checked>
+            <span>Week</span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="horizon" value="month">
+            <span>Month</span>
+          </label>
+        </div>
+      </fieldset>
     </div>
   </section>
 
@@ -112,14 +147,14 @@
     </section>
 
     <section class="card chart-card" id="chartSection" hidden aria-labelledby="chart-heading">
-      <h2 id="chart-heading" class="visually-hidden">Effective cost vs. intelligence</h2>
-      <p class="muted small">Hover or focus a point for details. <a href="./math.html">How the Pareto math and uncertainty band work &rarr;</a></p>
+      <h2 id="chart-heading">Accessible frontier</h2>
 
       <div class="legend" aria-label="Chart legend">
-        <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> OpenCode Go model</span>
-        <span class="legend-item"><span class="swatch sw-opencode" aria-hidden="true"></span> OpenCode Free (Zen) model</span>
-        <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> OpenAI / ChatGPT model</span>
-        <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Combined frontier (halo)</span>
+        <span class="legend-item"><span class="swatch sw-go" aria-hidden="true"></span> Go</span>
+        <span class="legend-item"><span class="swatch sw-opencode" aria-hidden="true"></span> Free</span>
+        <span class="legend-item"><span class="swatch sw-codex" aria-hidden="true"></span> ChatGPT</span>
+        <span class="legend-item"><span class="swatch sw-frontier" aria-hidden="true"></span> Accessible</span>
+        <span class="legend-item"><span class="swatch sw-outside" aria-hidden="true"></span> Off frontier</span>
         <span class="legend-item"><span class="swatch sw-band" aria-hidden="true"></span> <span id="bandLegendLabel">90% modeled uncertainty band</span></span>
       </div>
 
@@ -154,6 +189,8 @@
       </details>
 
       <!-- Visible anchor target for header/nav links -->
+      <div id="frontierReadout" aria-live="polite"></div>
+      <small class="muted" id="trackHint"></small>
       <div id="chart" class="chart-wrap" tabindex="-1"></div>
       <p class="muted small" id="chartCaption"></p>
       <p id="openaiNote" hidden><span></span> <a href="#weekly-openai">Set a weekly allowance</a> to estimate their costs.</p>
@@ -487,11 +524,11 @@
   </div>
 </footer>
 
-<script src="./core.js?v=access"></script>
+<script src="./core.js?v=dashboard"></script>
 <script src="./capacity.js?v=access"></script>
 <script src="./allocator.js?v=access"></script>
 <script src="./plan-charts.js"></script>
-<script src="./planner.js?v=access"></script>
-<script src="./app.js?v=access"></script>
+<script src="./planner.js?v=dashboard"></script>
+<script src="./app.js?v=dashboard"></script>
 </body>
 </html>

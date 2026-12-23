@@ -47,6 +47,11 @@
     <p><strong>Prefer tokens?</strong> Enter uncached input, cached input and output separately. For Plus, also estimate the number of local messages those tokens represent. OpenAI’s <a href="https://learn.chatgpt.com/docs/pricing#token-rates">token rates for credits</a> do not specify how many tokens the subscription includes. Without a message estimate or explicit allowance, Plus capacity stays unknown.</p>
     <p><a href="./?codex=plus&amp;go=off&amp;opencode=off&amp;horizon=5h&amp;workUnits=500">Try 500 units with the published Plus ranges →</a></p>
 
+    <h3>What does the homepage matrix count?</h3>
+    <p>Each cell counts individual models that meet both the capacity requirement and the optional AA score threshold: <strong>Any</strong> has no threshold, <strong>Routine</strong> requires 32, <strong>Moderate</strong> 38, and <strong>Complex</strong> 43. The count is not the number of models on the frontier or the number of independent subscription pools.</p>
+    <p><strong>Small</strong>, <strong>Medium</strong> and <strong>Large</strong> are examples of 5, 50 and 500 messages. Each message assumes 4,000 uncached input tokens and 1,000 output tokens; these are illustrative workloads, not provider measurements. OpenCode Go meters them using model token prices, while ChatGPT Plus estimates capacity from its published message ranges.</p>
+    <p>Provider-frontier labels for selected subscriptions stay grey when a model is outside the combined accessible frontier. For example, Muse Go may fit the workload, but another accessible model may score higher for less. Hover or tap a label for the reason.</p>
+
     <ul class="toc">
       <li><a href="#notation">Notation and horizon</a></li>
       <li><a href="#fees">Subscription fee and allowance</a></li>
@@ -188,7 +193,7 @@ v_m &amp;= \frac{\ell_m - \ell_{\min}}
     </ul>
 
     <h2 id="planner">5. Workload planning (website)</h2>
-    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner and the same effective-subscription-cost basis as <code>accessibleRank</code>. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 easy + 2 hard</strong> (0 medium; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one planning unit per piece. Without <code>tokens</code>, a planning unit is one AA-task-equivalent for dollar-metered capacity and proxies one local message for ChatGPT Plus. The optional per-unit <code>tokens</code> estimate follows <a href="#effective-cost">§3</a>. Size scales cost and consumption, not quality.</p>
+    <p>The browser, <code>POST /api/v1/allocate</code> and MCP <code>allocate_workload</code> share one planner and the same effective-subscription-cost basis as <code>accessibleRank</code>. The local assistant estimates difficulty and size before sending aggregates. Defaults are <strong>10 Routine + 2 Complex</strong> (0 Moderate; 0–20 per difficulty), with editable AA Index thresholds (32 / 38 / 43 for AA 5.1) and one planning unit per piece. Without <code>tokens</code>, a planning unit is one AA-task-equivalent for dollar-metered capacity and proxies one local message for ChatGPT Plus. The optional per-unit <code>tokens</code> estimate follows <a href="#effective-cost">§3</a>. Size scales cost and consumption, not quality.</p>
     <h3>Capacity, deadline, and unknown quotas</h3>
     <ul>
       <li><strong>Shared pools and binding caps:</strong> models in the same subscription consume one shared allowance. Each assigned unit applies that model's normalized burn to the common pool and costs the same fraction of the exact-deadline fee. The minimum usable 5-hour, weekly, and monthly cap binds; capacities on different models are never added together. Known plans may not exceed capacity available by the deadline.</li>

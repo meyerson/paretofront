@@ -1441,6 +1441,7 @@
       if (!build()) { pendingRender = true; return; }
     }
     updateChrome();
+    if (byId('workloadPanel') && !byId('workloadPanel').open) return;
     var capacityKey = snapshotToken + '|' + lastOptionsKey + '|' + settingsKey(false) + '|list=' + preview;
     var renderKey = capacityKey + '|budget=' + settings.budget + '|quality=' + qualityStep;
     if (renderKey === lastRenderKey && cached.plans) return;
