@@ -339,7 +339,7 @@ function prepareGraph(nodes) {
   return {counts, graph, waves};
 }
 
-function assignedGraph(work, plan) {
+function assignedGraph(work, plan, settings, options) {
   const nodes = [];
   work.graph.forEach(({id, tier, depends_on}, index) => {
     const model_id = plan.assignments[index];
@@ -348,7 +348,24 @@ function assignedGraph(work, plan) {
       status: model_id ? "planned" : blocked ? "blocked" : "unassigned"};
   });
   const waves = work.waves.map(wave => wave.filter(id => nodes[id].model_id)).filter(wave => wave.length);
-  return {nodes, waves};
+  // A plan can fit by the deadline only because a window will reset.
+  // Reserve the shared pool across siblings before releasing the first wave.
+  const current = globalThis.PFCapacity(__SNAPSHOT__, options, {...settings, currentOnly: true});
+  const models = new Map(current.models.map(model => [model.id, model]));
+  const spent = new Map();
+  const ready_now = [], deferred = [];
+  for (const node of work.graph) {
+    if (node.parents.length || !nodes[node.id].model_id) continue;
+    const model = models.get(nodes[node.id].model_id);
+    const burn = model && (spent.get(model.pool) || 0) + model.burn * settings.units[node.tier];
+    if (!model || (model.capacity !== null && burn > model.capacity + ALLOCATE_EPS)) {
+      deferred.push(node.id);
+    } else {
+      spent.set(model.pool, burn);
+      ready_now.push(node.id);
+    }
+  }
+  return {nodes, waves, ready_now, deferred};
 }
 
 function allocateWorkload(input) {
@@ -422,7 +439,7 @@ function allocateWorkload(input) {
     });
   }
   const selectedIndex = plan ? plans.indexOf(plan) : -1;
-  const dag = work ? assignedGraph(work, plan) : undefined;
+  const dag = work ? assignedGraph(work, plan, settings, validated.options) : undefined;
   // Internal assignments follow topological order, not the caller's IDs.
   if (work) {
     delete plan.assignments;
@@ -515,7 +532,7 @@ const MCP_TOOLS = [
   {
     name: "allocate_workload",
     description:
-      "Infer a DAG locally from one request; never ask the user for a breakdown. Submit anonymous nodes, including a single node for indivisible work. Keep labels, prompts, logs and credentials local. Use local MCP for private quota. Omit budget for maximum coverage at AA list prices. Show model assignments, parallel waves, quota assumptions, frontier position and scenario_url (aggregate only). Replan unfinished nodes after each wave.",
+      "Infer a DAG locally from one request. Submit anonymous nodes, selected subscriptions and only sanitized provider windows from the plugin. Keep labels, prompts, logs and credentials local. Omit budget for maximum coverage at AA list prices. Show assignments, quota assumptions and frontier position. Dispatch only dag.ready_now; dag.deferred requires a fresh plan after quota changes. Replan unfinished nodes after each wave.",
     inputSchema: {
       type: "object",
       required: ["nodes", "subscriptions"],

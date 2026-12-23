@@ -71,6 +71,27 @@ result.dag.nodes.forEach((node, index) => {
     'Wrong depends_on for node ' + index);
 });
 check(same(result.dag.waves, [[2], [0, 1], [3]]), 'Wrong HTTP DAG waves');
+check(same(result.dag.ready_now, [2]), 'Release only roots, including forward references');
+const afterReset = toolData(await callAllocate({subscriptions, nodes, hours: 2, usage_state: {
+  version: 1, subscriptions: {'openai/plus': {
+    source: 'provider', observed_at: '2026-01-01T00:00:00Z',
+    windows: {'5h': {used_pct: 100, resets_at: '2026-01-01T01:00:00Z'}}
+  }}
+}}));
+check(afterReset.plan.covered === 4 && same(afterReset.dag.ready_now, []) &&
+  same(afterReset.dag.deferred, [2]), 'Do not dispatch work relying on a future quota reset');
+// Choose a remaining allowance that fits one sibling but not both.
+const siblings = [{tier: 0, depends_on: []}, {tier: 0, depends_on: []}];
+const baseline = toolData(await callAllocate({subscriptions, nodes: siblings}));
+const shared = toolData(await callAllocate({
+  subscriptions: [{...subscriptions[0], weekly_allowance_usd: baseline.plan.cost * 0.75}],
+  nodes: siblings, hours: 2, usage_state: {version: 1, subscriptions: {'openai/plus': {
+    source: 'provider', observed_at: '2026-01-01T00:00:00Z',
+    windows: {week: {used_pct: 0, resets_at: '2026-01-01T01:00:00Z'}}
+  }}}
+}));
+check(shared.plan.covered === 2 && same(shared.dag.ready_now, [0]) &&
+  same(shared.dag.deferred, [1]), 'Siblings must share the pre-reset allowance');
 check(result.plan?.covered === 4, 'Plan did not cover all DAG nodes');
 check(same(result.settings?.counts, [2, 1, 1]), 'Wrong settings.counts');
 
