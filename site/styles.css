@@ -306,6 +306,41 @@ details.advanced .advanced-body { margin-top: 6px; }
 #api details.example > summary small {
   display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.8rem; font-weight: 400;
 }
+#api .task-dag {
+  margin: 0.9rem 0 0.4rem; padding: 0.7rem;
+  background: var(--bg); border: 1px solid var(--border-soft); border-radius: 10px;
+}
+#api .dag-row { display: grid; gap: 0.5rem; align-items: stretch; }
+#api .dag-row-single { grid-template-columns: minmax(0, 18rem); justify-content: center; }
+#api .dag-row-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#api .dag-row-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#api .dag-node {
+  min-width: 0; padding: 0.55rem 0.6rem; overflow-wrap: anywhere; text-align: center;
+  background: var(--card); border: 1px solid #99f6e4; border-left: 3px solid var(--teal); border-radius: 8px;
+}
+#api .dag-node-result { background: var(--teal-soft); }
+#api .dag-node-label {
+  display: block; color: var(--muted); font-size: 0.65rem; font-weight: 700;
+  letter-spacing: 0.06em; line-height: 1.3; text-transform: uppercase;
+}
+#api .dag-node-label:not(:first-child) {
+  margin-top: 0.35rem; padding-top: 0.3rem; border-top: 1px solid var(--border-soft);
+}
+#api .dag-task { display: block; font-size: 0.8rem; font-weight: 700; line-height: 1.35; }
+#api .dag-model { display: block; color: var(--teal); font-size: 0.75rem; line-height: 1.35; }
+#api .dag-connectors {
+  display: block; width: 100%; height: 3.25rem; margin: 0;
+  color: var(--teal); pointer-events: none;
+}
+#api .dag-edge {
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+@media (max-width: 480px) {
+  #api .task-dag { padding: 0.3rem; }
+  #api .dag-row { gap: 0.25rem; }
+  #api .dag-node { padding: 0.4rem 0.15rem; }
+}
 #api .waves { min-width: 0; margin: 0.75rem 0; padding-left: 1.6rem; }
 #api .waves li { margin: 0.35rem 0; padding-left: 0.15rem; overflow-wrap: anywhere; }
 #api .waves li::marker { color: var(--teal); font-weight: 700; }

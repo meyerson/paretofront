@@ -11,6 +11,8 @@ on:
       - "site/**"
       - "worker/**"
       - "scripts/**"
+      - "plugin/**"
+      - "package.json"
       - "skills/paretofront/**"
       - "Justfile"
       - "tests/**"
@@ -84,6 +86,7 @@ jobs:
           node tests/workload.mjs
           node tests/dag.mjs
           node tests/local_mcp.mjs
+          node tests/plugin.mjs
 
       - name: Deploy Worker to Cloudflare
         id: deploy

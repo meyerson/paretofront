@@ -76,7 +76,7 @@ def main() -> int:
         "skills": [
             {
                 "name": "paretofront",
-                "version": "4",
+                "version": "5",
                 "files": [
                     "SKILL.md",
                     "paretofront.md",

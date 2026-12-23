@@ -1,4 +1,8 @@
 {
+  "name": "opencode-usage-stats",
+  "version": "1.0.0",
   "private": true,
+  "exports": {".": "./plugin/server.js"},
+  "files": ["plugin", "scripts/quota.mjs", "scripts/usage_state.py", "site/snapshot.json", "skills/paretofront/SKILL.md"],
   "type": "module"
 }

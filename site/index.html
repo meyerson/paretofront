@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ParetoFront — model frontier for your subscriptions</title>
 <meta name="description" content="Subscription-aware model pricing: rank AI models by effective cost per AA task inside ChatGPT Free/Go/Plus/Pro, OpenCode Go and OpenCode Free subscriptions and models.">
-<link rel="stylesheet" href="./styles.css?v=examples">
+<link rel="stylesheet" href="./styles.css?v=example-dags">
 <link rel="stylesheet" href="./planner.css?v=preview">
 <link rel="stylesheet" href="./plan-charts.css">
 </head>
@@ -211,14 +211,28 @@
   <!-- API / MCP -->
   <section class="card" id="api" aria-labelledby="api-heading">
     <h2 id="api-heading">Plan with your assistant</h2>
-    <p>Install the <a href="/skills/paretofront/SKILL.md">ParetoFront skill</a> or connect the MCP server below.
-      Describe your job once. Your assistant breaks it down locally and maps each step to a model using ParetoFront’s cost and capacity estimates.</p>
+    <p>Describe your job once. The <a href="/skills/paretofront/SKILL.md">ParetoFront skill</a> guides your assistant to build a dependency graph locally. The planner assigns models and identifies which steps can start together.</p>
+    <h3>OpenCode plugin · skill and quota-aware MCP</h3>
+    <pre><code>opencode plugin add git+ssh://git@github.com/meyerson/paretofront.git#main</code></pre>
+    <p>Requires OpenCode v2, Python 3.10+ and GitHub SSH access. No separate MCP setup. Try “Check my remaining quota, then plan a database migration with a rollback.”</p>
+    <p><code>usage_stats</code> checks quota locally. <code>pareto_allocate</code> refreshes it on every call and sends selected plan IDs, provider percentages, timestamps, anonymous dependencies and numeric settings to the remote MCP. Prompts, logs and credentials stay out of the request. Unknown limits are conditional. Use local MCP below to keep quota readings on your machine.</p>
     <div id="examples">
       <h3>Three requests, three compute plans</h3>
       <p>These plans came from the remote <code>allocate_workload</code> tool. It received subscriptions, anonymous steps and planning settings. Your assistant supplies the task names and coordinates the work in numbered waves.</p>
       <details class="example">
         <summary><strong>“Fix a typo in the README.”</strong>
           <small>OpenCode Go · Efficiency first · 1 hour · 1 model</small></summary>
+        <figure class="task-dag" aria-labelledby="typo-dag-caption">
+          <figcaption id="typo-dag-caption" class="visually-hidden">Single task with no dependencies.</figcaption>
+          <div class="dag-row dag-row-single">
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Fix the typo</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">Muse Ember 1.1</strong>
+            </div>
+          </div>
+        </figure>
         <ol class="waves">
           <li>Fix the typo → <b>Muse Ember 1.1</b></li>
         </ol>
@@ -245,6 +259,47 @@
       <details class="example" open>
         <summary><strong>“Investigate a performance regression, collect logs, reproduce the issue, and determine the root cause.”</strong>
           <small>OpenCode Go + ChatGPT Plus · Efficiency first · 4 hours · 3 models</small></summary>
+        <figure class="task-dag" aria-labelledby="regression-dag-caption">
+          <figcaption id="regression-dag-caption" class="visually-hidden">Three independent tasks feed the root-cause analysis.</figcaption>
+          <div class="dag-row dag-row-three">
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Inspect the code</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">DeepSeek V4.1 Flash</strong>
+            </div>
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Collect logs</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">Muse Ember 1.1</strong>
+            </div>
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Reproduce the issue</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">Muse Ember 1.1</strong>
+            </div>
+          </div>
+          <svg class="dag-connectors" viewBox="0 0 600 52" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <defs>
+              <marker id="regression-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+                <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"></path>
+              </marker>
+            </defs>
+            <path class="dag-edge" d="M100 0 V16 H300 V44" marker-end="url(#regression-arrow)"></path>
+            <path class="dag-edge" d="M300 0 V44" marker-end="url(#regression-arrow)"></path>
+            <path class="dag-edge" d="M500 0 V16 H300 V44" marker-end="url(#regression-arrow)"></path>
+          </svg>
+          <div class="dag-row dag-row-single">
+            <div class="dag-node dag-node-result">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Identify the root cause</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.1 Terra</strong>
+            </div>
+          </div>
+        </figure>
         <ol class="waves">
           <li>In parallel: <b>DeepSeek V4.1 Flash</b> inspects the code while two <b>Muse Ember 1.1</b> tasks collect logs and reproduce the issue.</li>
           <li><b>GPT-6.1 Terra</b> uses all three results to identify the root cause.</li>
@@ -284,6 +339,73 @@
         <summary><strong>“Design a database migration, implement both migration directions, validate them, and review the complete solution.”</strong>
           <small>ChatGPT Plus · Quality first · 8 hours · 1 model</small></summary>
         <p><b>GPT-6.3 Astra</b> handles all five steps in four waves:</p>
+        <figure class="task-dag" aria-labelledby="migration-dag-caption">
+          <figcaption id="migration-dag-caption" class="visually-hidden">Design forks into forward and rollback work; both feed validation, then review.</figcaption>
+          <div class="dag-row dag-row-single">
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Design the migration</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.3 Astra</strong>
+            </div>
+          </div>
+          <svg class="dag-connectors" viewBox="0 0 600 52" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <defs>
+              <marker id="migration-fork-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+                <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"></path>
+              </marker>
+            </defs>
+            <path class="dag-edge" d="M300 0 V16 H150 V44" marker-end="url(#migration-fork-arrow)"></path>
+            <path class="dag-edge" d="M300 16 H450 V44" marker-end="url(#migration-fork-arrow)"></path>
+          </svg>
+          <div class="dag-row dag-row-two">
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Implement forward migration</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.3 Astra</strong>
+            </div>
+            <div class="dag-node">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Implement rollback</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.3 Astra</strong>
+            </div>
+          </div>
+          <svg class="dag-connectors" viewBox="0 0 600 52" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <defs>
+              <marker id="migration-join-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+                <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"></path>
+              </marker>
+            </defs>
+            <path class="dag-edge" d="M150 0 V16 H300 V44" marker-end="url(#migration-join-arrow)"></path>
+            <path class="dag-edge" d="M450 0 V16 H300 V44" marker-end="url(#migration-join-arrow)"></path>
+          </svg>
+          <div class="dag-row dag-row-single">
+            <div class="dag-node dag-node-result">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Validate both directions</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.3 Astra</strong>
+            </div>
+          </div>
+          <svg class="dag-connectors" viewBox="0 0 600 52" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <defs>
+              <marker id="migration-review-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+                <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"></path>
+              </marker>
+            </defs>
+            <path class="dag-edge" d="M300 0 V44" marker-end="url(#migration-review-arrow)"></path>
+          </svg>
+          <div class="dag-row dag-row-single">
+            <div class="dag-node dag-node-result">
+              <span class="dag-node-label">Task</span>
+              <span class="dag-task">Review the complete solution</span>
+              <span class="dag-node-label">Model</span>
+              <strong class="dag-model">GPT-6.3 Astra</strong>
+            </div>
+          </div>
+        </figure>
         <ol class="waves">
           <li>Design the migration.</li>
           <li>Implement the forward migration and rollback in parallel.</li>
@@ -331,7 +453,7 @@
     <h3>Rank models</h3>
     <pre><code>curl -s https://paretofront.net/api/v1/rank -H 'content-type: application/json' -d '{"horizon":"week"}'</code></pre>
 
-    <h3>Remote MCP · public scenarios only</h3>
+    <h3>Remote MCP · anonymous plans</h3>
     <p>Point an MCP client at <code>https://paretofront.net/mcp</code>. Tools:</p>
     <ul>
       <li><code>subscription_catalog</code> — providers, plans and defaults</li>

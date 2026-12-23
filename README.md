@@ -49,8 +49,8 @@ over the next 5 hours / week / month?*
    frontier. Workload controls are collapsed under Advanced. The primary
    assistant path is the local stdio MCP server (`scripts/local_mcp.mjs`,
    Node 18+): build with `python3 scripts/build_worker.py`, then run
-   `node scripts/local_mcp.mjs`. The OpenCode skill uses the existing host
-   router, not a plugin, to decompose one request locally, execute DAG waves
+   `node scripts/local_mcp.mjs`. The OpenCode skill guides the host
+   agent to decompose one request locally, execute DAG waves
    in order (in parallel within each wave), and replan unfinished nodes after
    each wave from local results. The local server auto-injects current quota
    via the local collector and infers subscriptions. MCP `allocate_workload`
@@ -58,8 +58,31 @@ over the next 5 hours / week / month?*
    accepts aggregate `counts`/`units`. There is no default budget: an omitted
    budget uses `previewQuality` 0–100 (default 0) for the max-coverage
    AA-list-price proxy; an explicit budget selects subscription-budget mode.
-   Private usage and task content stay on the local machine; hosted endpoints
-   are for public scenarios only.
+   With local stdio, private usage and task content stay on the local machine.
+
+## OpenCode plugin
+
+Install the skill and both tools together (OpenCode v2, Python 3.10+, GitHub SSH access):
+
+```sh
+opencode plugin add git+ssh://git@github.com/meyerson/paretofront.git#main
+```
+
+For a checkout, add its absolute directory to `plugins` in `opencode.jsonc`.
+No separate MCP registration or local Worker build is needed. Try “Use
+ParetoFront to check my quota and plan a migration with rollback and tests.”
+
+- `usage_stats` reads local subscription evidence and queries the Go provider
+  and signed-in Codex app-server when available. Missing quota is unknown.
+- `pareto_allocate` collects again on each call. It calls the hosted MCP with
+  anonymous tiers and dependency indices, numeric settings, selected plan IDs,
+  and provider-reported percentages, observation and reset times. Use
+  `subscriptions` to restrict or correct inferred plans. Local estimates,
+  per-model spend, credentials, diagnostics and task text are never forwarded.
+- The host dispatches `dag.ready_now` in parallel. `dag.waves` shows planned
+  dependencies; `dag.deferred` lists roots that need more quota. Replan the
+  unfinished graph after each wave or reset. Use local stdio for private
+  planning, per-model estimates or an explicit subscription budget.
 
 System overview:
 
@@ -160,7 +183,7 @@ stdio MCP server (`scripts/local_mcp.mjs`) with the local collector. The host
 executes `dag.waves` in order, schedules nodes within a wave in parallel, maps
 `dag.nodes` model assignments back to local labels, and replans the unfinished
 DAG after each wave using actual local results and refreshed quota. No plugin
-is involved. Hosted `/api/v1/allocate` and remote MCP are for public aggregates
+is required. Hosted `/api/v1/allocate` and remote MCP are for anonymous aggregates
 only: never send private `usage_state`, task labels or prompts to hosted
 services. The returned `scenario_url` reproduces only aggregate workload
 settings and excludes both `usage_state` and the DAG. The browser and Worker
@@ -301,7 +324,8 @@ writes PASS/FAIL into the DOM.
 
 Base URL: `https://paretofront.net`
 
-Hosted endpoints serve the static site and public scenarios only. **Never send
+Hosted endpoints serve the site and anonymous scenarios, including the plugin's
+filtered provider windows. **Never send
 private `usage_state`, task content or prompts to hosted endpoints.** Run
 private quota-aware calls through the local stdio MCP
 (`scripts/local_mcp.mjs`) or `scripts/route.py`; by default the helper collects
