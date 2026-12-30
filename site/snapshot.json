@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-30T01:09:13Z",
+  "fetched_at": "2026-12-30T11:30:17Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -197,7 +197,7 @@
       "aa_slug": "gpt-6-3-astra",
       "aa_name": "GPT-6.3 Astra (Max)",
       "intelligence": 61.0,
-      "aa_cost_per_task": 8.71,
+      "aa_cost_per_task": 9.33,
       "aa_id": "1bb40beb-8574-4b7a-94ed-501ebca201d2",
       "aa_creator": "OpenAI",
       "aa_release_date": "2026-12-11",
