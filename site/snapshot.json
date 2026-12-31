@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-30T18:58:30Z",
+  "fetched_at": "2026-12-31T00:51:39Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -432,7 +432,7 @@
       "aa_slug": "grok-4-7",
       "aa_name": "Grok 4.7 (Xhigh)",
       "intelligence": 34.0,
-      "aa_cost_per_task": 16.07,
+      "aa_cost_per_task": 14.48,
       "monthly_allowances": {
         "go": 15.0,
         "go-plus": 60.0,
