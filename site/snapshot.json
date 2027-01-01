@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fetched_at": "2026-12-31T19:27:39Z",
+  "fetched_at": "2027-01-01T01:09:20Z",
   "sources": {
     "opencode_go_models": "https://opencode.ai/inference/go/v1/models",
     "opencode_zen_models": "https://opencode.ai/zen/v1/models",
@@ -445,7 +445,7 @@
       "output_price_per_m": 6,
       "cache_read_price_per_m": 0.5,
       "aa_id": "59627802-1546-422c-9a65-65b61c022d36",
-      "aa_creator": "SpaceXAI",
+      "aa_creator": "SpaceX",
       "aa_release_date": "2026-09-21",
       "aa_input_price_per_m": 2,
       "aa_output_price_per_m": 6,
